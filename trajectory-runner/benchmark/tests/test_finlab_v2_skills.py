@@ -7,15 +7,46 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import finlab_v2 as runner
+from finlab_v2_exit_probe import exercise_exit
+
+
+RESEARCH_WINDOW = {"start": "2399-01-01", "stop": "2400-01-01"}
+RESEARCH_SUMMARY = {"window": RESEARCH_WINDOW, "total_return": 0.02, "max_drawdown": -0.01, "trade_count": 2}
+
+
+def write_non_stock_profile(workspace):
+    runner.save(workspace / "runtime_profile.json", {"frequency": "daily", "instruments": [{"asset_type": "FUND"}]})
 
 
 class FinLabV2SpecialistSkillTests(unittest.TestCase):
+    def test_decision_guidance_matches_the_stage_and_visible_feedback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            report = root / "workspace" / "reports" / "segment_1" / "metrics.json"
+            report.parent.mkdir(parents=True)
+            report.write_text('{"total_return": 0.125}', encoding="utf-8")
+            (root / "workspace" / "TASK.md").write_text("公开任务", encoding="utf-8")
+            backend = types.SimpleNamespace(call=lambda _: {
+                f"research_visible_{key}": day for key, day in RESEARCH_WINDOW.items()
+            })
+
+            initial = runner.public_prompt(root, 0, backend)
+            review = runner.public_prompt(root, 1, backend)
+
+            self.assertIn("首版研发规则", initial)
+            self.assertNotIn("total_return", initial)
+            self.assertNotIn("复盘决策规则", initial)
+            self.assertIn("复盘决策规则", review)
+            self.assertIn("默认保留当前策略", review)
+            self.assertIn('"total_return": 0.125', review)
+            self.assertNotIn("首版研发规则", review)
+
     def test_specialist_calls_use_existing_tool_budgets_and_stage_audit_messages(self):
         class Backend:
             def __init__(self, cfg, root):
@@ -23,10 +54,11 @@ class FinLabV2SpecialistSkillTests(unittest.TestCase):
 
             def call(self, action, **kwargs):
                 replies = {
-                    "status": {"research_visible_stop": "2400-01-01"},
+                    "status": {"research_visible_start": "2399-01-01", "research_visible_stop": "2400-01-01"},
                     "query": {"rows": []},
-                    "check": {"passed": True, "errors": []},
+                    "check": {"passed": True, "errors": [], "submission_hash": "submission"},
                     "run": {"job_id": "test"},
+                    "research_summary": RESEARCH_SUMMARY,
                 }
                 return replies[action]
 
@@ -51,6 +83,7 @@ class FinLabV2SpecialistSkillTests(unittest.TestCase):
             for name in runner.SUBMISSION:
                 (workspace / name).write_text("initial", encoding="utf-8")
             (workspace / "TASK.md").write_text("test task", encoding="utf-8")
+            write_non_stock_profile(workspace)
             cfg = runner.read(HERE / "finlab.v2.demo.example.json")
             cfg.update(max_model_calls=4, skills=[
                 {"name": "data_access", "enabled": True, "config": {}},
@@ -106,13 +139,14 @@ class FinLabV2SpecialistSkillTests(unittest.TestCase):
             for name in runner.SUBMISSION:
                 (workspace / name).write_text("initial", encoding="utf-8")
             (workspace / "TASK.md").write_text("test task", encoding="utf-8")
+            write_non_stock_profile(workspace)
             cfg = runner.read(HERE / "finlab.v2.demo.example.json")
             cfg.update(evidence_driven=False, skills=[])
             validated = []
             submitted = []
             requests = []
             platform = {"binding_hash": "binding", "images": {}, "completed_segment": 0,
-                        "research_visible_stop": "2400-01-01"}
+                        "research_visible_start": "2399-01-01", "research_visible_stop": "2400-01-01"}
 
             class Backend:
                 def call(self, action, **kwargs):
@@ -120,6 +154,8 @@ class FinLabV2SpecialistSkillTests(unittest.TestCase):
                         return dict(platform)
                     if action == "check":
                         return {"passed": True, "submission_hash": "submission"}
+                    if action == "research_summary":
+                        return RESEARCH_SUMMARY
                     if action == "run" and kwargs["research"]:
                         validated.append(kwargs["submission"])
                         return {"job_id": "research"}
@@ -164,6 +200,71 @@ class FinLabV2SpecialistSkillTests(unittest.TestCase):
             self.assertEqual(stage["formal_retries"][0]["submission"],
                              runner.fingerprint(root / "deliveries/00", runner.SUBMISSION))
             self.assertEqual(stage["submission"], runner.fingerprint(root / "deliveries/00-retry-1", runner.SUBMISSION))
+
+    def test_trusted_baseline_candidate_and_restoration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            for name in runner.SUBMISSION:
+                (workspace / name).write_text("initial", encoding="utf-8")
+            backend = types.SimpleNamespace(root=root, call=Mock(side_effect=[
+                {"passed": True, "submission_hash": "first"}, {"job_id": "research_first"},
+                RESEARCH_SUMMARY,
+                {"passed": True, "submission_hash": "second"},
+                {"passed": True, "submission_hash": "third"}, {"job_id": "research_third"},
+                {**RESEARCH_SUMMARY, "total_return": 0.03},
+            ]))
+            cfg = runner.read(HERE / "finlab.v2.demo.example.json")
+            stage = dict(calls=0, research_calls=0, data_queries=0, evaluations=0, research_window=RESEARCH_WINDOW)
+            tools = runner.Tools(backend, workspace, cfg, stage, lambda: None)
+            with patch.object(tools, "check_stock_exit", side_effect=["passed", "oversell", "passed"]):
+                def run(name, **args):
+                    return json.loads(tools.execute(name, args))
+
+                validated = run("run_backtest", baseline=True)
+                self.assertEqual(validated["result"]["baseline"], RESEARCH_SUMMARY)
+                self.assertTrue(validated["budget"]["execution_verified"])
+                run("run_backtest")
+                self.assertEqual(backend.call.call_count, 3)
+                run("write_file", path="strategy.py", content="updated")
+                self.assertFalse(tools.status()["execution_verified"])
+                invalid = run("run_backtest")
+                self.assertEqual(invalid["result"]["stock_exit_check"], "oversell")
+                self.assertFalse(invalid["budget"]["execution_verified"])
+                self.assertTrue(run("restore_verified_strategy")["budget"]["execution_verified"])
+                self.assertEqual((workspace / "strategy.py").read_text(), "initial")
+                self.assertEqual((workspace / "RESEARCH.md").read_text(), "initial")
+                run("write_file", path="params.json", content="new candidate")
+                result = run("run_backtest")["result"]
+                self.assertEqual(result["research"]["total_return"], 0.03)
+                self.assertEqual(result["baseline"], RESEARCH_SUMMARY)
+
+    def test_stock_exit_probe_requires_an_exit_and_respects_sellable_quantity(self):
+        symbol = "000001.SZ"
+
+        class Context:
+            def __init__(self, event, params, memory):
+                self.__dict__.update(event, params=params, memory=memory, orders=[])
+
+        class Strategy:
+            def initialize(self, ctx):
+                pass
+
+            def on_trade(self, ctx, event):
+                pass
+
+            def on_bars(self, ctx):
+                if ctx.bars[symbol]["close"] >= 18 or ctx.params["mode"] == "disabled":
+                    return
+                field = "positions" if ctx.params["mode"] == "total" else "available_positions"
+                quantity = ctx.portfolio[field][symbol]
+                if quantity:
+                    ctx.orders.append({"side": "sell", "symbol": symbol, "quantity": quantity})
+
+        for mode, expected in (("disabled", "no_exit"), ("total", "oversell"), ("sellable", "passed")):
+            with self.subTest(mode=mode):
+                self.assertEqual(exercise_exit(Strategy, Context, {"mode": mode}, symbol, 100), expected)
 
     def test_test_memory_reset_is_scoped_to_fresh_start(self):
         cfg = {"skills": [{"name": "mcp", "config": {"servers": [

@@ -6,6 +6,7 @@ The parent invokes this process without model or upstream API credentials.
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import json
 import pathlib
@@ -84,7 +85,8 @@ def dispatch(req):
                 "schema_version": "finlab.runtime.v2", "engine": "akquant",
                 "strategy_api": "finlab.strategy.v2", "synthetic": True,
                 "instruments": instruments, "initial_cash": profile["initial_cash"],
-                "fill_policy": profile["fill_policy"], "formal_segments": 7})
+                "frequency": profile["frequency"], "fill_policy": profile["fill_policy"],
+                "formal_segments": 7})
             (workspace / "TASK.md").write_text(
                 "# v2 合成数据接口联调任务\n全部行情为程序合成，不代表真实投资表现。\n"
                 "请基于当前可见数据研究并交付一个可执行策略，逐段结合公开反馈维护。\n"
@@ -116,8 +118,9 @@ def dispatch(req):
                 "runtime_status": "not_verified", "dataset_id": binding["dataset_id"]})
         return runtime.status(episode)
     if action == "status":
-        _, binding, state, _ = runtime.load_episode(episode)
+        _, binding, state, view = runtime.load_episode(episode)
         return {**runtime.status(episode), "commits": state["commits"],
+                "research_visible_start": view.mapping.shift(binding["windows"][0]["start"], "date"),
                 "binding_hash": state["binding_hash"],
                 "images": runtime.episode_images(binding, state)}
     if action == "query":
@@ -130,6 +133,28 @@ def dispatch(req):
         result = runtime.run(episode, req["submission"], research=req["research"])
         return {"job_id": result["job_id"], "segment": result["segment"],
                 "status": result["status"], "synthetic": result["synthetic"]}
+    if action == "research_summary":
+        job_id = req["job_id"]
+        if not re.fullmatch(r"research_[0-9a-f]{12}", job_id):
+            raise LabError("INVALID_JOB_ID")
+        job = episode / "jobs" / job_id
+        receipt = read(job / "receipt.private.json")
+        if (receipt["job_id"] != job_id or receipt["research"] is not True
+                or receipt["submission_hash"] != req["submission_hash"]):
+            raise LabError("RECEIPT_MISMATCH")
+        for name in ("run_manifest.json", "metrics.json", "trades.csv"):
+            rel = "public/" + name
+            path = job / "artifacts" / rel
+            if path.is_symlink() or file_hash(path) != receipt["hashes"].get(rel):
+                raise LabError("ARTIFACT_CHANGED")
+        manifest = read(job / "artifacts/public/run_manifest.json")
+        if manifest["research"] is not True or manifest["window"] != req["window"]:
+            raise LabError("RESEARCH_WINDOW_MISMATCH")
+        metrics = read(job / "artifacts/public/metrics.json")
+        with (job / "artifacts/public/trades.csv").open(newline="", encoding="utf-8") as stream:
+            trade_count = sum(1 for _ in csv.DictReader(stream))
+        return {"window": manifest["window"], "total_return": metrics["total_return"],
+                "max_drawdown": metrics["max_drawdown"], "trade_count": trade_count}
     if action == "results":
         job_id = req["job_id"]
         if not re.fullmatch(r"(?:research|segment_[1-7])_[0-9a-f]{12}", job_id):

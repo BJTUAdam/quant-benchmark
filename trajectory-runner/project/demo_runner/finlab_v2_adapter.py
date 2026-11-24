@@ -13,11 +13,17 @@ import time
 import uuid
 
 from agent_tools import sandbox_research
+from docker_sandbox import execute as execute_docker
 
 SUBMISSION = ("strategy.py", "backtest.py", "params.json", "RESEARCH.md", "CHANGELOG.md")
 EXECUTABLE = SUBMISSION[:3]
 PUBLIC = (*SUBMISSION, "TASK.md", "DATA_API.md", "SUBMISSION.md", "bridge_contract.json",
           "runtime_profile.json", "task_input.draft.json")
+STOCK_EXIT_ERRORS = {
+    "no_exit": "已有可卖持仓在连续下跌场景中未收到卖单，请核查退出条件和卖出开关。",
+    "oversell": "退出用例收到超过可卖数量或不合规的卖单，请使用 available_positions 并检查整手规则。",
+    "probe_error": "隔离退出用例执行失败，请检查策略回调能否承接已有持仓。",
+}
 
 
 def read(path):
@@ -44,6 +50,14 @@ def digest(path):
 
 def fingerprint(folder, names=EXECUTABLE):
     return {name: digest(folder / name) for name in names if (folder / name).is_file()}
+
+
+def submission_verified(stage, files):
+    check = stage.get("research_evaluation")
+    return (len(files) == len(EXECUTABLE) and stage.get("verified") == files
+            and bool(check and check["files"] == files
+                     and check["job_id"] == stage.get("verification_job")
+                     and check["stock_exit_check"] in {"passed", "not_applicable"}))
 
 
 def snapshot_submission(source, dest):
@@ -105,10 +119,12 @@ TOOLS = [
     definition("run_research", "在禁网 Docker 中分析公开资料；读取 query_data 保存的 JSON。不得执行策略回测。",
                {"code": STRING}, ["code"]),
     definition("run_local_backtest", "自己编写完整研究回测 Python 代码，只读取 query_data 保存的公开数据；"
-               "禁网 Docker 执行，输出由你自己计算的统计结果，不能调用平台评测器。",
+               "禁网 Docker 执行，输出由你自己计算的统计结果，用于探索候选。",
                {"code": STRING}, ["code"]),
-    definition("run_backtest", "仅验证当前三个执行文件是否能在平台运行；不返回研究期收益。"
-               "交付前不带参数调用一次。", {}),
+    definition("run_backtest", "用平台引擎运行当前提交，返回已披露研发窗口的扣费收益、最大回撤和成交数。"
+               "改动前可传 baseline=true 保存基线，之后运行候选并做同窗口比较。",
+               {"baseline": {"type": "boolean"}}),
+    definition("restore_verified_strategy", "恢复本阶段最近通过平台研发验证的三个执行文件。", {}),
 ]
 
 
@@ -123,8 +139,7 @@ class Tools:
                 "evaluations": self.stage["evaluations"],
                 "remaining_evaluations": (None if self.cfg.get("evidence_driven")
                     else self.cfg["max_strategy_evaluations"] - self.stage["evaluations"]),
-                "execution_verified": self.stage.get("verified") == fingerprint(self.workspace)
-                    and len(fingerprint(self.workspace)) == 3}
+                "execution_verified": submission_verified(self.stage, fingerprint(self.workspace))}
 
     def closing(self):
         if self.cfg.get("evidence_driven"):
@@ -158,8 +173,10 @@ class Tools:
             schema = next((t["parameters"] for t in TOOLS if t["name"] == name), None)
             if schema is None or set(args) - set(schema["properties"]) or not set(schema["required"]) <= set(args):
                 raise ValueError("未知工具或参数")
+            if "baseline" in args and type(args["baseline"]) is not bool:
+                raise ValueError("baseline 须为布尔值")
             if self.closing() and name in {"query_data", "run_research", "run_local_backtest"}:
-                raise ValueError("已进入收尾，只允许整理交付和完整默认参数验证")
+                raise ValueError("已进入收尾，只允许整理交付和平台研发验证")
             result = self.dispatch(name, args)
             return json.dumps({"result": result, "budget": self.status()}, ensure_ascii=False, allow_nan=False)
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
@@ -210,22 +227,79 @@ class Tools:
                     "call": self.stage["calls"],
                     "output_sha256": hashlib.sha256(result.stdout.encode()).hexdigest(),
                 }
-            return {"returncode": result.returncode, "stdout": result.stdout[-20000:], "stderr": result.stderr[-4000:]}
+            return {"returncode": result.returncode, "stdout": result.stdout[-20000:],
+                    "stderr": result.stderr[-4000:]}
+        if name == "restore_verified_strategy":
+            return self.restore_verified()
         if name == "run_backtest":
+            files = fingerprint(self.workspace)
+            previous = self.stage.get("research_evaluation")
+            window = self.stage["research_window"]
+            if submission_verified(self.stage, files) and previous["report"]["window"] == window:
+                return self.research_result(previous, args.get("baseline", False))
             if not self.cfg.get("evidence_driven") and self.stage["evaluations"] >= self.cfg["max_strategy_evaluations"]:
                 raise ValueError("执行验证额度已用尽")
             dest = self.backend.root / "private" / "evaluations" / uuid.uuid4().hex
             snapshot_submission(self.workspace, dest)
+            if fingerprint(dest) != files:
+                raise ValueError("执行文件在保存校验快照时发生变化，请重新校验")
             checked = self.backend.call("check", submission=str(dest))
             if not checked["passed"]:
                 return {"submission_errors": checked["errors"], "execution_verified": False}
             self.reserve("evaluations", self.cfg["max_strategy_evaluations"])
+            exit_check = self.check_stock_exit(dest)
+            if exit_check in STOCK_EXIT_ERRORS:
+                return {"execution_verified": False, "stock_exit_check": exit_check,
+                        "submission_errors": [STOCK_EXIT_ERRORS[exit_check]]}
             job = self.backend.call("run", submission=str(dest), research=True)
-            # The platform's research job is used only as an execution check.
-            # Its score artifacts stay private; strategy feedback comes from
-            # the Agent's own local backtest or committed formal segments.
-            self.stage["verified"] = fingerprint(dest)
+            report = self.backend.call("research_summary", job_id=job["job_id"],
+                submission_hash=checked["submission_hash"], window=window)
+            self.stage["verified"] = files
             self.stage["verification_job"] = job["job_id"]
+            self.stage["research_evaluation"] = {
+                "job_id": job["job_id"], "files": files, "report": report, "stock_exit_check": exit_check,
+                "submission_hash": checked["submission_hash"],
+                "snapshot": dest.relative_to(self.backend.root).as_posix(),
+            }
             self.persist()
-            return {"execution_verified": True, "note": "仅确认提交可执行；未披露平台研发期评分。"}
+            return self.research_result(self.stage["research_evaluation"], args.get("baseline", False))
         raise ValueError("未知工具")
+
+    def research_result(self, evaluation, baseline):
+        report = evaluation["report"]
+        if baseline:
+            self.stage["research_baseline"] = report
+            self.persist()
+        result = {"execution_verified": True, "research": report,
+                  "stock_exit_check": evaluation["stock_exit_check"]}
+        saved = self.stage.get("research_baseline")
+        if saved and saved["window"] == report["window"]:
+            result["baseline"] = saved
+        return result
+
+    def restore_verified(self):
+        evaluation = self.stage.get("research_evaluation")
+        if not evaluation:
+            raise ValueError("当前没有已验证版本。请修复候选并重新运行 run_backtest")
+        source = self.backend.root / evaluation["snapshot"]
+        if fingerprint(source) != evaluation["files"]:
+            raise ValueError("已验证快照的执行文件不匹配")
+        for name in EXECUTABLE:
+            shutil.copyfile(source / name, self.path(name))
+        self.persist()
+        return {"restored": True, "execution_verified": True}
+
+    def check_stock_exit(self, snapshot):
+        profile = read(self.workspace / "runtime_profile.json")
+        instruments = profile["instruments"]
+        if (profile.get("frequency") != "daily" or len(instruments) != 1
+                or instruments[0]["asset_type"] != "STOCK"):
+            return "not_applicable"
+        save(snapshot / "exit_instrument.json", instruments[0])
+        shutil.copyfile(self.workspace / "docs/sdk_reference.txt", snapshot / "sdk_reference.txt")
+        code = pathlib.Path(__file__).with_name("finlab_v2_exit_probe.py").read_text(encoding="utf-8")
+        run = execute_docker(self.cfg["docker_image"], "research", snapshot, code=code,
+                             timeout=self.cfg["research_timeout_seconds"])
+        verdict = run.stdout.strip().splitlines()[-1:] if run.returncode == 0 else []
+        return (verdict[0] if verdict and verdict[0] in {"passed", "no_exit", "oversell"}
+                else "probe_error")
