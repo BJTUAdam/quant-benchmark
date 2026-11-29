@@ -80,7 +80,7 @@ class SkillRegistryTests(unittest.TestCase):
         ])
         schemas = registry.discover({"query_data", "run_research", "run_local_backtest"})
         self.assertEqual([item["name"] for item in schemas], [
-            "data_query_market", "backtest_run_local", "strategy_evaluate",
+            "data_query_market", "backtest_run_local", "strategy_evaluate", "strategy_attribute_pnl",
             "news_query_text", "news_score_sentiment",
         ])
         calls = []
@@ -89,14 +89,15 @@ class SkillRegistryTests(unittest.TestCase):
             calls.append((name, arguments))
             return json.dumps({"result": name}, ensure_ascii=False)
 
-        registry.bind_core(core, {"query_data", "run_research", "run_local_backtest"})
+        registry.bind_core(core, {"query_data", "run_research", "run_local_backtest", "formal_pnl"})
         self.assertEqual(json.loads(registry.execute("data_query_market", {"api": "daily"}))["result"], "query_data")
         self.assertEqual(json.loads(registry.execute("backtest_run_local", {"code": "print(1)"}))["result"], "run_local_backtest")
         self.assertEqual(json.loads(registry.execute("strategy_evaluate", {"code": "print(1)"}))["result"], "run_research")
+        self.assertEqual(json.loads(registry.execute("strategy_attribute_pnl", {}))["result"], "formal_pnl")
         self.assertEqual(json.loads(registry.execute("news_query_text", {"api": "news"}))["result"], "query_data")
         self.assertEqual(json.loads(registry.execute("news_score_sentiment", {"code": "print(1)"}))["result"], "run_research")
         self.assertEqual([name for name, _ in calls], [
-            "query_data", "run_local_backtest", "run_research", "query_data", "run_research",
+            "query_data", "run_local_backtest", "run_research", "formal_pnl", "query_data", "run_research",
         ])
 
     def test_specialist_skill_fails_closed_when_harness_lacks_its_core_tool(self):

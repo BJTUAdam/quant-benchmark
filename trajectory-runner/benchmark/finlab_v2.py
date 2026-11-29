@@ -14,7 +14,6 @@ import math
 import os
 import pathlib
 import re
-import subprocess
 import sys
 import time
 import zipfile
@@ -27,8 +26,12 @@ from batch import exclusive
 from model_client import load_config, ModelClient, MAX_REQUEST_ATTEMPTS
 from skill_registry import SkillRegistry
 from skills.mcp import configured_docs
+import memory_handoff
 from user_agent import UserAgent, context as user_context, render as render_user
-from finlab_v2_adapter import Backend, BackendError, Tools, TOOLS, SUBMISSION, PUBLIC, read, save, digest, fingerprint, snapshot_submission
+from finlab_v2_adapter import (
+    Backend, BackendError, Tools, TOOLS, CORE_TOOLS, SUBMISSION, PUBLIC, read, save, digest,
+    fingerprint, snapshot_submission, submission_verified,
+)
 
 ROOT = HERE.parents[1]
 PROFILE_SCRIPT = ROOT / "scripts/openai_profile.py"
@@ -45,13 +48,36 @@ bridge_contract.json 和 runtime_profile.json 为准；先读取这些文件。
 通过 query_data 查询当前允许的数据，通过 run_research 分析，并用
 run_local_backtest 自己编写研究回测代码，在隔离环境中验证公开数据上的想法。
 策略代码内使用 ctx.query；不访问上游或平台私有文件，不反推真实时间，不猜测未披露数据。
-run_backtest 仅检验当前提交能否在平台执行，不返回平台研究期收益指标；
-reports/segment_* 是外部正式运行的反馈。
-每次修改 strategy.py、backtest.py 或 params.json 后，交付前执行一次不带参数的 run_backtest。
-只更新研究记录无需重复验证执行代码。通过回测表示可运行，不保证收益最优。
+FinLab 成交回调的 event["side"] 和账户未完订单的 side 使用 "OrderSide.Buy"/"OrderSide.Sell"，
+订单回调的 status 例如 "OrderStatus.Filled"/"OrderStatus.PartiallyFilled"。
+用 str(value).rsplit(".", 1)[-1].lower() 取枚举名称。分开管理待成交委托和已成交批次，
+用 on_trade 的实际成交量确认买入或扣减卖出；不要在发出卖单时提前扣减已成交持仓。
+reports/segment_* 是外部正式运行的反馈。提交前用 run_backtest 在完整已披露研发窗口运行最终文件。
+平台以初始空账户执行实际提交的代码，并返回扣费累计收益、最大回撤及按方向统计的成交数。
+任务要求按批次退出或限时退出时，如有较早的买入但全窗没有卖出，交付前应对账确认成交回调、
+已成交库存和退出条件；只有收益为正或能够运行无法验证退出规则。自写回测用于探索。
+准备比较两个版本时，先对基线调用 run_backtest(baseline=true)，再改动执行文件并运行候选。
+使用同窗口的平台汇总支撑定稿。单标的股票日线任务另有合成持仓急跌用例，验证退出及可卖数量。
+新候选失败时可以用 restore_verified_strategy 恢复最近通过验证的执行文件，并在 CHANGELOG.md 记录决定。
+执行文件完全相同可以沿用通过的验证。正式段按已继承的账户状态运行。
+做决定前，先按 TASK.md 确定主指标和风险约束。题目未指定主指标时，使用扣除交易成本后的累计收益。
+同一组对照固定可见区间、数据口径、撮合规则和成本，记录成交数、主指标和最大回撤。
+优先采纳在多个可比窗口方向一致、风险可接受的结果。
+在 RESEARCH.md 记录基线、假设、对照结果和局限；在 CHANGELOG.md 记录本轮决定及依据。
 每轮完成交付后，用不含工具调用的最终回复说明本轮决定。已有可用方案时及时收敛。
 后续维护须兼容现有账户、未完成订单和 JSON memory。你不能推进正式段或扩大数据权限。
 """
+
+INITIAL_DECISION_PROMPT = """## 首版研发规则
+先设计一个覆盖 TASK.md 全部研究决策的简单可执行基线，写明规则、参数和选择依据。
+每组对照只验证一个核心假设，运行前确定要比较的候选和区间。样本充足时，用较早区间选候选，较晚区间仅验证。
+有稳定证据支持时采用改进。表现接近、成交稀少或证据冲突时保留基线，并记录仍待验证的问题。"""
+
+REVIEW_DECISION_PROMPT = """## 复盘决策规则
+先核对刚结束段的正式反馈、当前代码、params.json 和 CHANGELOG.md。记忆中的历史结论须与当前文件核对适用版本。
+默认保留当前策略。若发现可复现的逻辑或执行错误，修复直接原因，并用同一触发条件复验。
+调参或改逻辑时，每组对照只改变一个因素，与当前版本做同口径比较。改善需要有可见区间或参数邻域的支持，
+并符合原有风险约束。若差异主要由单笔成交、单段表现或样本不足驱动，维持现状并记录理由。"""
 
 EXPLORATION_PROMPT = """本轮可以持续探索。先从可见数据提出可检验的假设，建立基线，
 再用独立的本地研究回测做对照，检查不同区间、交易成本或参数敏感性中与决策相关的风险。
@@ -70,7 +96,8 @@ def config(path):
         "stage_warning_seconds", "stage_urgent_seconds", "stage_hard_seconds", "max_research_calls",
         "max_strategy_evaluations", "max_sweep_evaluations", "reserved_final_evaluations",
         "research_timeout_seconds", "max_data_queries", "user_agent", "output_token_parameter",
-        "thinking", "reasoning_effort", "temperature", "cost_control", "evidence_driven", "mcp_servers", "skills"}
+        "thinking", "reasoning_effort", "temperature", "cost_control", "evidence_driven", "mcp_servers", "skills",
+        "memory_handoff"}
     if set(raw) - allowed:
         raise ValueError("v2 配置存在未知字段")
     if raw.get("schema_version") != "trajectory.finlab.v2" or "api_key" in raw:
@@ -80,6 +107,9 @@ def config(path):
     cfg = load_config(path)
     if type(cfg.get("evidence_driven", False)) is not bool:
         raise ValueError("evidence_driven 须为布尔值")
+    if type(cfg.get("memory_handoff", False)) is not bool:
+        raise ValueError("memory_handoff 须为布尔值")
+    memory_handoff.server_for(cfg)
     if cfg["context_mode"] != "fresh" or cfg["interaction_protocol"] != "environment_feedback_v1" or not cfg.get("user_agent"):
         raise ValueError("v2 入口须配置 fresh、环境反馈预算和 User Agent")
     for field in ("finlab_root", "runs_root"):
@@ -112,7 +142,9 @@ def source_lock(cfg):
     own = [pathlib.Path(__file__), HERE / "batch.py", HERE / "bench.py"]
     if PROFILE_SCRIPT.is_file():
         own.append(PROFILE_SCRIPT)
-    own += [RUNNER / name for name in ("finlab_v2_adapter.py", "finlab_v2_worker.py", "model_client.py",
+    if cfg.get("memory_handoff"):
+        own.append(HERE / "memory_handoff.py")
+    own += [RUNNER / name for name in ("finlab_v2_adapter.py", "finlab_v2_worker.py", "finlab_v2_exit_probe.py", "model_client.py",
         "user_agent.py", "agent_view.py", "usage_ledger.py", "agent_tools.py", "research_runner.py",
         "runtime_environment.py", "docker_sandbox.py", "mcp_client.py", "skill_registry.py", "mcp_requirements.txt")]
     # 锁定插件代码、离线检查脚本和中文操作规范。
@@ -169,42 +201,18 @@ def verify_public(root):
             raise RuntimeError("公开任务或 SDK 参考被更改")
 
 
-def initialize_test_memory(cfg, root):
-    scoped = any(server.get("token_env") == "FINLAB_ISOLATED_MEMORY_TOKEN"
-                 for skill in cfg.get("skills", []) if skill["name"] == "mcp" and skill.get("enabled", True)
-                 for server in skill["config"]["servers"])
-    marker = root / "private/memory-start.json"
-    if not scoped or marker.exists() or (root / "stages").exists():
-        return
-    token = os.environ.get("FINLAB_ISOLATED_MEMORY_TOKEN")
-    if not token:
-        raise RuntimeError("缺少测试专用记忆凭证，请通过 trajectory-runner/start.sh 启动")
-    plugin = ROOT / "mem-plugin"
-    env = {key: os.environ[key] for key in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR")
-           if key in os.environ}
-    try:
-        result = subprocess.run(
-            [str(plugin / ".venv/bin/python"), "-I", "-B", str(PROFILE_SCRIPT),
-             "reset-trajectory-memory", str(root.resolve())],
-            input=token, cwd=plugin, env=env, capture_output=True, text=True, timeout=90, check=True,
-        )
-        deleted = int(result.stdout.strip())
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise RuntimeError("无法确认测试记忆已清空") from None
-    save(marker, {"deleted": deleted})
-    print(f"本次测试从空记忆开始，已清理 {deleted} 条旧记录", flush=True)
-
-
-def public_prompt(root, index, backend):
+def public_prompt(root, index, backend, status=None):
     workspace = root / "workspace"
     prompt = (workspace / "TASK.md").read_text(encoding="utf-8")
-    status = backend.call("status")
-    prompt += "\n当前研发可见结束边界（不包含）：" + status["research_visible_stop"]
+    if status is None:
+        status = backend.call("status")
+    start, stop = status["research_visible_start"], status["research_visible_stop"]
+    prompt += f"\n平台研发窗口 [{start}, {stop})。"
     if index:
         metrics = read(workspace / "reports" / f"segment_{index}" / "metrics.json")
         prompt += "\n最近正式阶段运行反馈：\n" + json.dumps(metrics, ensure_ascii=False)
-        prompt += f"\n明细在 reports/segment_{index}/。请自主决定保留、调参或修改逻辑，并追加研究记录。"
-    return prompt
+        prompt += f"\n明细在 reports/segment_{index}/。"
+    return prompt + "\n\n" + (REVIEW_DECISION_PROMPT if index else INITIAL_DECISION_PROMPT)
 
 
 def model_history(messages):
@@ -243,7 +251,7 @@ def delivery_path(root, index, retries):
 def repair_feedback(code):
     hint = REPAIR_HINTS.get(code, "检查策略是否符合 SUBMISSION.md 和运行配置中的约束。")
     return (f"本段正式回测未提交，错误码为 {code}。{hint}"
-            "请使用当前已披露的数据修正策略，追加 CHANGELOG.md，执行 run_backtest 并重新交付。")
+            "请使用当前已披露的数据修正策略，追加 CHANGELOG.md，运行 run_backtest 通过后重新交付。")
 
 
 def queue_formal_retry(cfg, root, stage, code):
@@ -263,7 +271,7 @@ def queue_formal_retry(cfg, root, stage, code):
     stage["messages"].append({"role": "user", "content": repair_feedback(code)})
     stage.update(status="running", verified=None, verification_job=None,
                  before_log=(workspace / "CHANGELOG.md").read_text(encoding="utf-8"))
-    for key in ("delivery", "completed", "local_backtest_evidence", "recent_actions"):
+    for key in ("delivery", "completed", "local_backtest_evidence", "recent_actions", "research_evaluation"):
         stage.pop(key, None)
     save(root / "stages" / f"{stage['index']:02d}.json", stage)
     print(f"第 {stage['index'] + 1} 段回测失败（{code}），{delay} 秒后交给 Agent 修复"
@@ -287,12 +295,15 @@ def run_stage(cfg, root, index):
     skills = SkillRegistry(cfg.get("skills"))
     model_tools = list(TOOLS) + skills.discover({tool["name"] for tool in TOOLS})
     if not path.exists():
-        prompt = public_prompt(root, index, backend)
+        status = backend.call("status")
+        prompt = public_prompt(root, index, backend, status)
         if not exploring:
             prompt += "\n本轮正常预算见下；另有最多16次收尾回复，研究与数据查询分别计数。\n"
             prompt += json.dumps({k: cfg[k] for k in ("max_model_calls", "max_research_calls", "max_data_queries",
                 "max_strategy_evaluations", "reserved_final_evaluations", "max_sweep_evaluations",
                 "stage_warning_seconds", "stage_urgent_seconds", "stage_hard_seconds")}, ensure_ascii=False)
+        handoff_text, handoff_trace = memory_handoff.for_stage(cfg, root, index)
+        prompt += handoff_text
         system = SYSTEM
         if exploring:
             system = SYSTEM.replace("已有可用方案时及时收敛。", "") + "\n" + EXPLORATION_PROMPT
@@ -301,10 +312,14 @@ def run_stage(cfg, root, index):
         stage = {"index": index, "status": "running", "pending": None, "started": time.time(),
             "calls": 0, "research_calls": 0, "data_queries": 0, "evaluations": 0,
             "verified": prior.get("verified"), "verification_job": prior.get("verification_job"),
+            "research_evaluation": prior.get("research_evaluation"),
+            "research_window": {"start": status["research_visible_start"], "stop": status["research_visible_stop"]},
             "before_log": (workspace / "CHANGELOG.md").read_text(encoding="utf-8"),
             "prompt": prompt, "reminders": [], "usage": [],
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             "user_agent": {"model_calls": 0, "events": []}}
+        if handoff_trace is not None:
+            stage["memory_handoff"] = handoff_trace
         # Validation is bound to data visibility as well as executable content.
         # A retained strategy may be delivered unchanged after a review; changed
         # executable files always need fresh validation in that review.
@@ -320,7 +335,7 @@ def run_stage(cfg, root, index):
         stage["workspace_submission"] = fingerprint(workspace, SUBMISSION)
         save(path, stage)
     tools = Tools(backend, workspace, cfg, stage, persist)
-    skills.bind_core(tools.execute, {tool["name"] for tool in TOOLS})
+    skills.bind_core(tools.execute, {tool["name"] for tool in CORE_TOOLS})
     mc = {**cfg, "_retry_http": True, "_usage_turn": f"v2_stage_{index}",
           "_usage_ledger_path": str(root / "private" / "usage.json")}
     user = UserAgent(mc, ModelClient)
@@ -332,8 +347,8 @@ def run_stage(cfg, root, index):
         log = (workspace / "CHANGELOG.md").read_text(encoding="utf-8")
         if not log.startswith(stage["before_log"]) or len(log) <= len(stage["before_log"]):
             out.append("追加 CHANGELOG.md")
-        if stage.get("verified") != fingerprint(workspace) or len(fingerprint(workspace)) != 3:
-            out.append("当前执行文件的完整默认参数研发回测")
+        if not submission_verified(stage, fingerprint(workspace)):
+            out.append("当前执行文件的平台研发验证")
         if exploring and not stage.get("local_backtest_evidence"):
             out.append("本轮成功运行并输出结果的本地研究回测")
         return out
@@ -369,7 +384,7 @@ def run_stage(cfg, root, index):
             if not exploring and not final_only and stage["calls"] == hard_calls - 6 and "final_turn_warning" not in stage["reminders"]:
                 stage["reminders"].append("final_turn_warning")
                 stage["messages"].append({"role": "user", "content": "还剩 6 次回复；最后一次回复将禁止调用工具，须直接用文字交付。"
-                    "请现在补齐 CHANGELOG.md，并对当前三个执行文件完成不带参数的 run_backtest，之后不要再改动执行文件。"})
+                    "请现在补齐 CHANGELOG.md，并对当前执行文件完成平台研发验证。"})
             if not exploring and not final_only and stage["calls"] == hard_calls - 1:
                 final_only = True
                 stage["messages"].append({"role": "user", "content": "这是最后一次回复，禁止调用工具；请用不含工具调用的最终回复交付当前版本。"})
@@ -435,7 +450,7 @@ def run_stage(cfg, root, index):
                     stage.update(status="delivered", delivery="agent", completed=time.time())
                     persist()
                     return stage
-                if not exploring and stage["evaluations"] >= cfg["max_strategy_evaluations"] and stage.get("verified") != fingerprint(workspace):
+                if not exploring and stage["evaluations"] >= cfg["max_strategy_evaluations"] and not submission_verified(stage, fingerprint(workspace)):
                     raise RuntimeError("EVAL_BUDGET_EXHAUSTED_WITHOUT_VALID_DELIVERY")
             if exploring:
                 progress = [fingerprint(workspace, SUBMISSION), stage.get("verified"),
@@ -501,14 +516,13 @@ def complete_segment(cfg, root, backend, state, index):
         return stage, checked, current
 
 
-def start(cfg, root):
+def start(cfg, root, *, through_segment=7):
     backend = Backend(cfg, root)
     state = read(root / "state.json")
     if state["status"] == "completed":
         return state
     verify_public(root)
-    initialize_test_memory(cfg, root)
-    for index in range(7):
+    for index in range(through_segment):
         stage, checked, current = complete_segment(cfg, root, backend, state, index)
         segment = index + 1
         # Resume reconciles committed platform work, never blindly runs next segment.
@@ -527,7 +541,13 @@ def start(cfg, root):
         state.pop("last_error", None)
         state.update(status="running", segments=max(state["segments"], segment))
         save(root / "state.json", state)
+        if cfg.get("memory_handoff"):
+            memory_handoff.publish(cfg, root, stage, row, current["formal_windows"][index])
         print(json.dumps({"stage": "segment_completed", "segment": segment}), flush=True)
+    if through_segment < 7:
+        state["status"] = "paused"
+        save(root / "state.json", state)
+        return state
     final = read(root / "workspace/reports/segment_7/metrics.json")
     save(root / "summary.json", {"synthetic": state["synthetic"], "segments": state["results"],
          "final_continuous_account_metrics": final,
@@ -565,6 +585,7 @@ def audit(cfg, root):
     verify_public(root)
     exploring = cfg.get("evidence_driven", False)
     retry_counts = {}
+    audited_jobs = {}
     for index in range(7):
         stage = read(root / "stages" / f"{index:02d}.json")
         if stage["status"] != "delivered" or stage["delivery"] != "agent" or (
@@ -598,14 +619,28 @@ def audit(cfg, root):
         dest = delivery_path(root, index, len(retries))
         if fingerprint(dest, SUBMISSION) != stage["submission"]:
             raise RuntimeError("交付文件改变")
-        if stage["verified"] != fingerprint(dest):
-            raise RuntimeError("交付执行文件与验证记录不匹配")
+        files = fingerprint(dest)
+        if not submission_verified(stage, files):
+            raise RuntimeError("交付执行文件与平台研发验证记录不匹配")
+        evaluation = stage["research_evaluation"]
+        job_id = evaluation["job_id"]
+        if job_id not in audited_jobs:
+            report = backend.call("research_summary", job_id=job_id,
+                submission_hash=evaluation["submission_hash"], window=evaluation["report"]["window"])
+            if report != evaluation["report"] or report["window"] != stage["research_window"]:
+                raise RuntimeError("研发验证记录与平台回执不匹配")
+            if fingerprint(root / evaluation["snapshot"]) != files:
+                raise RuntimeError("研发验证快照已改变")
+            audited_jobs[job_id] = evaluation
+        elif audited_jobs[job_id] != evaluation:
+            raise RuntimeError("复用的研发验证记录已改变")
         if stage["calls"] != sum(m["role"] == "assistant" for m in stage["messages"]):
             raise RuntimeError("模型回复计数不一致")
     save(root / "audit.json", {"status": "passed", "synthetic": state["synthetic"], "formal_retries": retry_counts,
         "checks": ["seven_platform_commits", "seven_agent_deliveries", "six_reviews",
                    "research_evidence_and_review" if exploring else "tool_budgets",
-                   "user_agent_message_provenance", "submission_hashes", "public_task_unchanged"],
+                   "user_agent_message_provenance", "submission_hashes", "trusted_research_evaluation",
+                   "public_task_unchanged"],
         "limitations": ["不替代策略语义审查", "不重放仿真", "私有桥接审计保留在 episode；本报告未逐请求独立复核"]})
 
 
@@ -613,7 +648,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "start", "status"))
     parser.add_argument("--config", required=True, type=pathlib.Path)
+    parser.add_argument("--through-segment", type=int, choices=range(1, 8),
+                        help="暂停在指定正式段结束后，默认完成七段")
     args = parser.parse_args()
+    if args.through_segment is not None and args.action != "start":
+        parser.error("--through-segment 只用于 start")
     try:
         cfg = config(args.config.resolve())
         root = pathlib.Path(cfg["runs_root"]) / cfg["run_id"]
@@ -624,7 +663,8 @@ def main():
         with exclusive(root):
             prepare(cfg, root)
             try:
-                result = start(cfg, root) if args.action == "start" else read(root / "state.json")
+                result = (start(cfg, root, through_segment=args.through_segment or 7)
+                          if args.action == "start" else read(root / "state.json"))
             except Exception as exc:
                 failed = read(root / "state.json")
                 if failed["status"] != "completed":
