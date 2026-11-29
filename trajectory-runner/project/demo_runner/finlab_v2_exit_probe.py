@@ -68,7 +68,7 @@ def exercise_exit(strategy_type, context_type, params, symbol, lot_size):
             if index == 199:
                 strategy.initialize(ctx)
                 strategy.on_trade(ctx, {"symbol": symbol, "quantity": quantity, "price": bar["close"],
-                                        "side": "buy", "now": now})
+                                        "side": "OrderSide.Buy", "now": now})
             strategy.on_bars(ctx)
             memory = ctx.memory
             sell_orders = [o for o in ctx.orders if o.get("side") == "sell"]
@@ -96,6 +96,7 @@ def main():
     common = ModuleType("finlab.common")
     common.LabError = RuntimeError
     common.canonical = json.dumps
+    common.callback_failure = lambda exc: {"error_code": "STRATEGY_CALLBACK_FAILED"}
     sdk = ModuleType("finlab.sdk")
     sys.modules.update({"finlab": package, "finlab.common": common, "finlab.sdk": sdk})
     exec(compile(Path("sdk_reference.txt").read_text(encoding="utf-8"), "finlab.sdk", "exec"),

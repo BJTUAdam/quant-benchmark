@@ -14,6 +14,11 @@ runtime_views/
 local_templates/
 anonymous_tasks/
 prepared/
-work_v2/
+/work_v2/*
+!/work_v2/b30/
+/work_v2/b30/*
+!/work_v2/b30/public_tasks/
+/work_v2/b30/public_tasks/*
+!/work_v2/b30/public_tasks/*.zip
 dist/
 .env

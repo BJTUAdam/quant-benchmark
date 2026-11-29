@@ -28,7 +28,9 @@ FinLab v2 运行时。研发 Agent 交付 `strategy.py`、`backtest.py`、`param
 
 ```sh
 uv sync --locked --extra mcp
-cp benchmark/finlab.v2.skills.example.json benchmark/finlab.v2.skills.local.json
+archive_day=$(date +%F)
+mkdir -p "benchmark/$archive_day"
+cp benchmark/finlab.v2.skills.example.json "benchmark/$archive_day/finlab.v2.skills.local.json"
 ```
 
 在仓库根目录 `.env` 填写评测模型配置。单题和批跑同时加载 `trajectory-runner/.env`（如存在），
@@ -47,8 +49,8 @@ uv pip install -e .
 核对本地配置的研究镜像 ID 后，回到运行器目录执行。
 
 ```sh
-./start.sh prepare benchmark/finlab.v2.skills.local.json
-./start.sh start benchmark/finlab.v2.skills.local.json
+./start.sh prepare "benchmark/$archive_day/finlab.v2.skills.local.json"
+./start.sh start "benchmark/$archive_day/finlab.v2.skills.local.json"
 ```
 
 `prepare` 准备合成联调，`start` 会实际调用模型并启动 Docker 作业。启用记忆时先启动
@@ -140,7 +142,7 @@ User Agent 会从上一检查点的 `RESEARCH.md`、`CHANGELOG.md` 获取结构�
 
 ```sh
 python3 trajectory-runner/project/demo_runner/export_trajectory_html.py \
-  trajectory-runner/benchmark/results/RUN_ID
+  trajectory-runner/benchmark/results/YYYY-MM-DD/RUN_ID
 ```
 
 导出器在运行目录内生成单文件 `trajectory.html`，从 v2 的 `stages/` 或旧版的 `events/` 读取对话和工具调用。导出可离线完成。

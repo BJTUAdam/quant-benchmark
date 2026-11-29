@@ -7,7 +7,7 @@
     python3 batchctl.py report  batch.json      生成 out/<batch_id>/report.json 与 report.csv
     python3 batchctl.py requeue batch.json --failed     把失败任务重新排队（换新 run_id）
 
-不读取、不写入任何密钥；模型密钥由轨迹配置模板里的 api_key_file 指向。
+模型密钥由子进程从环境或 api_key_file 读取。批次配置只保存凭证引用。
 """
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
+from openai_profile import isolated_memory_server
 import report as reportmod
 import spec as specmod
 import store as storemod
@@ -63,6 +65,11 @@ def validate_configs(spec, jobs):
     with tempfile.TemporaryDirectory() as scratch:
         for job in jobs:
             cfg = specmod.build_config(spec, job, 1)
+            if cfg.pop("isolated_memory", False):
+                try:
+                    isolated_memory_server(cfg)
+                except ValueError as exc:
+                    raise specmod.SpecError(f"{job['job_id']}: {exc}") from None
             path = os.path.join(scratch, cfg["run_id"] + ".json")
             specmod.write_json(path, cfg)
             paths[path] = job["job_id"]

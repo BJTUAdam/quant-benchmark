@@ -1,0 +1,82 @@
+{
+  "schema_version": "trajectory.finlab.v2",
+  "run_id": "b30-q03-server-smoke",
+  "runs_root": "results",
+  "finlab_root": "../../make-task/task_generator/work_v2/b30/runtime-local/early-daily",
+  "finlab_python": "../../make-task/task_generator/.venv/bin/python3",
+  "task": {
+    "kind": "bound_task",
+    "binding": "../../make-task/task_generator/work_v2/b30/platform_private/tasks/q03/binding.private.json"
+  },
+  "provider": "openai_compatible",
+  "base_url": "http://8.216.60.181:3425/v1",
+  "model": "devin/swe-2",
+  "api_key_env": "OPENAI_API_KEY",
+  "output_token_parameter": "max_tokens",
+  "context_mode": "fresh",
+  "evidence_driven": false,
+  "interaction_protocol": "environment_feedback_v1",
+  "execution_backend": "docker",
+  "docker_image": "sha256:810b8d4980e9bc6d2e75fee0eb02dd35aa68b459caf78c744f1d8b10691899bc",
+  "max_tokens": 32768,
+  "timeout_seconds": 300,
+  "research_timeout_seconds": 180,
+  "user_agent": {
+    "mode": "hybrid_v1",
+    "max_model_calls": 5,
+    "max_tokens": 512,
+    "timeout_seconds": 30
+  },
+  "max_model_calls": 200,
+  "max_data_queries": 65,
+  "max_research_calls": 65,
+  "max_strategy_evaluations": 40,
+  "reserved_final_evaluations": 2,
+  "max_sweep_evaluations": 12,
+  "stage_warning_seconds": 1440,
+  "stage_urgent_seconds": 2040,
+  "stage_hard_seconds": 2400,
+  "skills": [
+    {
+      "name": "mcp",
+      "enabled": true,
+      "config": {
+        "load_mem_plugin_skill": true,
+        "servers": [
+          {
+            "name": "memory",
+            "url": "http://127.0.0.1:8000/mcp",
+            "token_env": "MEM_PLUGIN_MCP_TOKEN",
+            "allowed_tools": [
+              "memory.search",
+              "memory.record"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "data_access",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "name": "backtesting",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "name": "strategy_evaluation",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "name": "news_sentiment",
+      "enabled": true,
+      "config": {}
+    }
+  ],
+  "temperature": 0,
+  "isolated_memory": true,
+  "memory_handoff": true
+}

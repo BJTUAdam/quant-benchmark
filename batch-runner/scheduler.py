@@ -108,6 +108,10 @@ class Scheduler:
     # ---- 子进程 ----
     def command(self, config_file):
         s = self.spec
+        if s["template"].get("isolated_memory"):
+            profile = os.path.join(s["runner_root"], "..", "scripts", "openai_profile.py")
+            return [*s["command_prefix"], s["python"], "-I", "-B", profile, "batch-trajectory",
+                    config_file, specmod.resolved_config_path(config_file), s["runner_script"]]
         return [*s["command_prefix"], s["python"], "-I", "-B", s["runner_script"], "start", "--config", config_file]
 
     def owner(self, run_id):
@@ -286,17 +290,26 @@ class Scheduler:
         if os.name != "posix":
             return
         config = specmod.config_path(self.spec, row["run_id"])
+        configs = {config, specmod.resolved_config_path(config)}
+
+        def matches_process(candidate):
+            if not configs.intersection(pid_cmdline(candidate) or []):
+                return False
+            try:
+                return os.getpgid(candidate) == candidate
+            except ProcessLookupError:
+                return False
+
         if not pid:
             # A controller can exit between Popen and saving the child PID.
             matches = [int(name) for name in os.listdir("/proc") if name.isdecimal()
-                       and config in (pid_cmdline(name) or [])]
+                       and matches_process(int(name))]
             if len(matches) > 1:
                 raise RuntimeError(f"无法唯一识别 {row['run_id']} 的残留进程")
             pid = next(iter(matches), None)
         if not pid_alive(pid):
             return
-        cmdline = pid_cmdline(pid)
-        if not cmdline or config not in cmdline or os.getpgid(pid) != pid:
+        if not matches_process(pid):
             raise RuntimeError(f"无法确认旧进程 {pid} 属于 {row['run_id']}，暂停恢复")
         grace = self.spec["grace_seconds"]
         for name, wait in (("SIGINT", grace), ("SIGTERM", 10), ("SIGKILL", 10)):

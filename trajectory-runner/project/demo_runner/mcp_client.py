@@ -81,6 +81,10 @@ class MCPTools:
 
     def execute(self, name, arguments, *, timeout=30):
         server, remote = self.routes[name]
+        return self.call(server, remote, arguments, timeout=timeout)
+
+    def call(self, server, remote, arguments, *, timeout=30):
+        """Call a host-owned tool without adding it to the Agent's tool list."""
         try:
             result = asyncio.run(self._request(server, "call", remote, arguments, timeout=timeout))
         except RuntimeError as exc:

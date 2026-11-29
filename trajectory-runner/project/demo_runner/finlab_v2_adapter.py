@@ -126,6 +126,7 @@ TOOLS = [
                {"baseline": {"type": "boolean"}}),
     definition("restore_verified_strategy", "恢复本阶段最近通过平台研发验证的三个执行文件。", {}),
 ]
+CORE_TOOLS = [*TOOLS, definition("formal_pnl", "计算最新已完成正式段的股票账户盈亏归因。", {})]
 
 
 class Tools:
@@ -170,7 +171,7 @@ class Tools:
         try:
             if not isinstance(args, dict):
                 raise ValueError("工具参数必须为对象")
-            schema = next((t["parameters"] for t in TOOLS if t["name"] == name), None)
+            schema = next((t["parameters"] for t in CORE_TOOLS if t["name"] == name), None)
             if schema is None or set(args) - set(schema["properties"]) or not set(schema["required"]) <= set(args):
                 raise ValueError("未知工具或参数")
             if "baseline" in args and type(args["baseline"]) is not bool:
@@ -185,6 +186,11 @@ class Tools:
                                else type(exc).__name__, "budget": self.status()}, ensure_ascii=False)
 
     def dispatch(self, name, args):
+        if name == "formal_pnl":
+            segment = self.stage["index"]
+            if not segment:
+                raise ValueError("首轮研发暂无已完成的正式阶段")
+            return self.backend.call("formal_pnl", segment=segment)
         if name == "list_files":
             return sorted(p.relative_to(self.workspace).as_posix() for p in self.workspace.rglob("*")
                           if p.is_file() and not p.is_symlink())[:2000]
@@ -272,6 +278,12 @@ class Tools:
             self.persist()
         result = {"execution_verified": True, "research": report,
                   "stock_exit_check": evaluation["stock_exit_check"]}
+        fills = report["fills_by_side"]
+        if fills["buy"] and not fills["sell"]:
+            result["execution_note"] = (
+                "研发窗口只有买入成交。若策略包含限时或分批退出，请先核对成交回调方向、"
+                "待成交委托与已成交库存，再验证退出逻辑。"
+            )
         saved = self.stage.get("research_baseline")
         if saved and saved["window"] == report["window"]:
             result["baseline"] = saved

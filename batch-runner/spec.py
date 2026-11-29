@@ -24,14 +24,14 @@ TOP_KEYS = {
     "export_html", "jobs",
 }
 JOB_KEYS = {"id", "repeat", "task", "overrides"}
-# 任务可以覆盖的只有模型与预算；运行目录、数据源和任务本身由批跑系统固定。
+# 任务可单独指定 FinLab 运行时；运行目录、镜像后端与任务绑定由批跑系统固定。
 OVERRIDABLE = {
     "provider", "base_url", "model", "api_key_env", "api_key_file", "thinking", "reasoning_effort",
     "output_token_parameter", "max_tokens", "timeout_seconds", "max_model_calls",
     "stage_warning_seconds", "stage_urgent_seconds", "stage_hard_seconds",
     "max_research_calls", "max_data_queries", "max_strategy_evaluations", "max_sweep_evaluations",
     "reserved_final_evaluations", "research_timeout_seconds", "user_agent", "evidence_driven",
-    "cost_control",
+    "cost_control", "finlab_root",
 }
 
 
@@ -108,9 +108,11 @@ def expand_jobs(raw_jobs, base):
         need(isinstance(overrides, dict) and set(overrides) <= OVERRIDABLE,
              f"{where}: overrides 只允许 {sorted(OVERRIDABLE)}")
         overrides = copy.deepcopy(overrides)
-        if "api_key_file" in overrides:
-            need(isinstance(overrides["api_key_file"], str), f"{where}: api_key_file 须为字符串")
-            overrides["api_key_file"] = absolute(base, overrides["api_key_file"])
+        for field in ("api_key_file", "finlab_root"):
+            if field in overrides:
+                value = overrides[field]
+                need(isinstance(value, str) and value, f"{where}: {field} 须为非空字符串")
+                overrides[field] = absolute(base, value)
         for n in range(1, repeat + 1):
             job_id = item["id"] if repeat == 1 else f"{item['id']}-{n}"
             need(isinstance(job_id, str) and JOB_ID.fullmatch(job_id),
@@ -132,6 +134,10 @@ def load_template(path):
     need(isinstance(template, dict) and template.get("schema_version") == SCHEMA,
          f"模板 schema_version 须为 {SCHEMA}")
     need(template.get("finlab_root") and template.get("finlab_python"), "模板须含 finlab_root 与 finlab_python")
+    isolated = template.get("isolated_memory", False)
+    need(type(isolated) is bool, "isolated_memory 须为布尔值")
+    if not isolated:
+        template.pop("isolated_memory", None)
     for key in ("run_id", "runs_root", "task"):
         template.pop(key, None)
     for key in ("finlab_root", "finlab_python", "api_key_file"):
@@ -216,6 +222,10 @@ def build_config(spec, job, attempt):
 
 def config_path(spec, run_id):
     return os.path.join(spec["batch_dir"], "configs", run_id + ".json")
+
+
+def resolved_config_path(config_file):
+    return str(pathlib.Path(config_file).with_suffix(".resolved.local.json"))
 
 
 def write_json(path, value):

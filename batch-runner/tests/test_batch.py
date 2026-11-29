@@ -6,11 +6,13 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import batchctl
+import openai_profile
 import report
 import spec as specmod
 import store as storemod
@@ -96,6 +98,37 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(cfg["api_key_file"], os.path.abspath(os.path.join(self.tmp.name, "key.env")))
         self.assertTrue(os.path.isdir(os.path.join(spec["batch_dir"], "runs", "t1-a")))
         self.assertTrue(os.path.isdir(os.path.join(spec["batch_dir"], "runs", "t1-b")))
+
+    def test_isolated_batch_job_resolves_runtime_and_scopes_mcp(self):
+        env = Env(self.tmp.name, [stock("a", overrides={"finlab_root": "other-finlab"})])
+        template_path = env.folder / "template.json"
+        template = specmod.read_json(template_path)
+        template.update(isolated_memory=True, skills=[{"name": "mcp", "config": {
+            "servers": [{"name": "memory", "url": "http://127.0.0.1:8000/mcp"}]
+        }}])
+        specmod.write_json(template_path, template)
+        spec = env.spec()
+        run_id, source = specmod.write_config(spec, spec["jobs"][0], 1)
+        self.assertEqual(specmod.read_json(source)["finlab_root"], str(env.folder / "other-finlab"))
+        store = storemod.open_store(spec)
+        self.addCleanup(store.close)
+        command = Scheduler(spec, store).command(source)
+        self.assertEqual(command[-4:], ["batch-trajectory", source, specmod.resolved_config_path(source), FAKE])
+
+        url = "http://127.0.0.1:8181/mcp"
+        with patch.object(openai_profile, "connect_scoped_memory", return_value=(url, "test-secret")), \
+                patch.object(openai_profile, "prepare_scoped_run") as prepare, \
+                patch.object(openai_profile.os, "execv") as launch:
+            openai_profile.start_batch_trajectory(*command[-3:])
+        target = pathlib.Path(command[-2])
+        resolved = specmod.read_json(target)
+        self.assertNotIn("isolated_memory", resolved)
+        self.assertNotIn("test-secret", target.read_text())
+        self.assertEqual(openai_profile.isolated_memory_server(resolved), {
+            "name": "memory", "url": url, "token_env": "FINLAB_ISOLATED_MEMORY_TOKEN"
+        })
+        self.assertEqual(prepare.call_args.args[1], pathlib.Path(resolved["runs_root"]) / run_id)
+        self.assertEqual(launch.call_args.args[1][-3:], ["start", "--config", str(target)])
 
     def test_retry_uses_new_run_id_and_exhausted_job_fails(self):
         jobs = [{"id": "fut", "task": {"kind": "synthetic_demo", "asset": "FUTURES"}},

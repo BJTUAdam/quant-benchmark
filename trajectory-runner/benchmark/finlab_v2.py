@@ -14,7 +14,6 @@ import math
 import os
 import pathlib
 import re
-import subprocess
 import sys
 import time
 import zipfile
@@ -27,9 +26,10 @@ from batch import exclusive
 from model_client import load_config, ModelClient, MAX_REQUEST_ATTEMPTS
 from skill_registry import SkillRegistry
 from skills.mcp import configured_docs
+import memory_handoff
 from user_agent import UserAgent, context as user_context, render as render_user
 from finlab_v2_adapter import (
-    Backend, BackendError, Tools, TOOLS, SUBMISSION, PUBLIC, read, save, digest,
+    Backend, BackendError, Tools, TOOLS, CORE_TOOLS, SUBMISSION, PUBLIC, read, save, digest,
     fingerprint, snapshot_submission, submission_verified,
 )
 
@@ -48,8 +48,14 @@ bridge_contract.json 和 runtime_profile.json 为准；先读取这些文件。
 通过 query_data 查询当前允许的数据，通过 run_research 分析，并用
 run_local_backtest 自己编写研究回测代码，在隔离环境中验证公开数据上的想法。
 策略代码内使用 ctx.query；不访问上游或平台私有文件，不反推真实时间，不猜测未披露数据。
+FinLab 成交回调的 event["side"] 和账户未完订单的 side 使用 "OrderSide.Buy"/"OrderSide.Sell"，
+订单回调的 status 例如 "OrderStatus.Filled"/"OrderStatus.PartiallyFilled"。
+用 str(value).rsplit(".", 1)[-1].lower() 取枚举名称。分开管理待成交委托和已成交批次，
+用 on_trade 的实际成交量确认买入或扣减卖出；不要在发出卖单时提前扣减已成交持仓。
 reports/segment_* 是外部正式运行的反馈。提交前用 run_backtest 在完整已披露研发窗口运行最终文件。
-平台以初始空账户执行实际提交的代码，并返回扣费累计收益、最大回撤和成交数。自写回测用于探索。
+平台以初始空账户执行实际提交的代码，并返回扣费累计收益、最大回撤及按方向统计的成交数。
+任务要求按批次退出或限时退出时，如有较早的买入但全窗没有卖出，交付前应对账确认成交回调、
+已成交库存和退出条件；只有收益为正或能够运行无法验证退出规则。自写回测用于探索。
 准备比较两个版本时，先对基线调用 run_backtest(baseline=true)，再改动执行文件并运行候选。
 使用同窗口的平台汇总支撑定稿。单标的股票日线任务另有合成持仓急跌用例，验证退出及可卖数量。
 新候选失败时可以用 restore_verified_strategy 恢复最近通过验证的执行文件，并在 CHANGELOG.md 记录决定。
@@ -90,7 +96,8 @@ def config(path):
         "stage_warning_seconds", "stage_urgent_seconds", "stage_hard_seconds", "max_research_calls",
         "max_strategy_evaluations", "max_sweep_evaluations", "reserved_final_evaluations",
         "research_timeout_seconds", "max_data_queries", "user_agent", "output_token_parameter",
-        "thinking", "reasoning_effort", "temperature", "cost_control", "evidence_driven", "mcp_servers", "skills"}
+        "thinking", "reasoning_effort", "temperature", "cost_control", "evidence_driven", "mcp_servers", "skills",
+        "memory_handoff"}
     if set(raw) - allowed:
         raise ValueError("v2 配置存在未知字段")
     if raw.get("schema_version") != "trajectory.finlab.v2" or "api_key" in raw:
@@ -100,6 +107,9 @@ def config(path):
     cfg = load_config(path)
     if type(cfg.get("evidence_driven", False)) is not bool:
         raise ValueError("evidence_driven 须为布尔值")
+    if type(cfg.get("memory_handoff", False)) is not bool:
+        raise ValueError("memory_handoff 须为布尔值")
+    memory_handoff.server_for(cfg)
     if cfg["context_mode"] != "fresh" or cfg["interaction_protocol"] != "environment_feedback_v1" or not cfg.get("user_agent"):
         raise ValueError("v2 入口须配置 fresh、环境反馈预算和 User Agent")
     for field in ("finlab_root", "runs_root"):
@@ -132,6 +142,8 @@ def source_lock(cfg):
     own = [pathlib.Path(__file__), HERE / "batch.py", HERE / "bench.py"]
     if PROFILE_SCRIPT.is_file():
         own.append(PROFILE_SCRIPT)
+    if cfg.get("memory_handoff"):
+        own.append(HERE / "memory_handoff.py")
     own += [RUNNER / name for name in ("finlab_v2_adapter.py", "finlab_v2_worker.py", "finlab_v2_exit_probe.py", "model_client.py",
         "user_agent.py", "agent_view.py", "usage_ledger.py", "agent_tools.py", "research_runner.py",
         "runtime_environment.py", "docker_sandbox.py", "mcp_client.py", "skill_registry.py", "mcp_requirements.txt")]
@@ -187,32 +199,6 @@ def verify_public(root):
     for name, expected in read(root / "public_files.json").items():
         if digest(root / "workspace" / name) != expected:
             raise RuntimeError("公开任务或 SDK 参考被更改")
-
-
-def initialize_test_memory(cfg, root):
-    scoped = any(server.get("token_env") == "FINLAB_ISOLATED_MEMORY_TOKEN"
-                 for skill in cfg.get("skills", []) if skill["name"] == "mcp" and skill.get("enabled", True)
-                 for server in skill["config"]["servers"])
-    marker = root / "private/memory-start.json"
-    if not scoped or marker.exists() or (root / "stages").exists():
-        return
-    token = os.environ.get("FINLAB_ISOLATED_MEMORY_TOKEN")
-    if not token:
-        raise RuntimeError("缺少测试专用记忆凭证，请通过 trajectory-runner/start.sh 启动")
-    plugin = ROOT / "mem-plugin"
-    env = {key: os.environ[key] for key in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR")
-           if key in os.environ}
-    try:
-        result = subprocess.run(
-            [str(plugin / ".venv/bin/python"), "-I", "-B", str(PROFILE_SCRIPT),
-             "reset-trajectory-memory", str(root.resolve())],
-            input=token, cwd=plugin, env=env, capture_output=True, text=True, timeout=90, check=True,
-        )
-        deleted = int(result.stdout.strip())
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise RuntimeError("无法确认测试记忆已清空") from None
-    save(marker, {"deleted": deleted})
-    print(f"本次测试从空记忆开始，已清理 {deleted} 条旧记录", flush=True)
 
 
 def public_prompt(root, index, backend, status=None):
@@ -316,6 +302,8 @@ def run_stage(cfg, root, index):
             prompt += json.dumps({k: cfg[k] for k in ("max_model_calls", "max_research_calls", "max_data_queries",
                 "max_strategy_evaluations", "reserved_final_evaluations", "max_sweep_evaluations",
                 "stage_warning_seconds", "stage_urgent_seconds", "stage_hard_seconds")}, ensure_ascii=False)
+        handoff_text, handoff_trace = memory_handoff.for_stage(cfg, root, index)
+        prompt += handoff_text
         system = SYSTEM
         if exploring:
             system = SYSTEM.replace("已有可用方案时及时收敛。", "") + "\n" + EXPLORATION_PROMPT
@@ -330,6 +318,8 @@ def run_stage(cfg, root, index):
             "prompt": prompt, "reminders": [], "usage": [],
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             "user_agent": {"model_calls": 0, "events": []}}
+        if handoff_trace is not None:
+            stage["memory_handoff"] = handoff_trace
         # Validation is bound to data visibility as well as executable content.
         # A retained strategy may be delivered unchanged after a review; changed
         # executable files always need fresh validation in that review.
@@ -345,7 +335,7 @@ def run_stage(cfg, root, index):
         stage["workspace_submission"] = fingerprint(workspace, SUBMISSION)
         save(path, stage)
     tools = Tools(backend, workspace, cfg, stage, persist)
-    skills.bind_core(tools.execute, {tool["name"] for tool in TOOLS})
+    skills.bind_core(tools.execute, {tool["name"] for tool in CORE_TOOLS})
     mc = {**cfg, "_retry_http": True, "_usage_turn": f"v2_stage_{index}",
           "_usage_ledger_path": str(root / "private" / "usage.json")}
     user = UserAgent(mc, ModelClient)
@@ -526,14 +516,13 @@ def complete_segment(cfg, root, backend, state, index):
         return stage, checked, current
 
 
-def start(cfg, root):
+def start(cfg, root, *, through_segment=7):
     backend = Backend(cfg, root)
     state = read(root / "state.json")
     if state["status"] == "completed":
         return state
     verify_public(root)
-    initialize_test_memory(cfg, root)
-    for index in range(7):
+    for index in range(through_segment):
         stage, checked, current = complete_segment(cfg, root, backend, state, index)
         segment = index + 1
         # Resume reconciles committed platform work, never blindly runs next segment.
@@ -552,7 +541,13 @@ def start(cfg, root):
         state.pop("last_error", None)
         state.update(status="running", segments=max(state["segments"], segment))
         save(root / "state.json", state)
+        if cfg.get("memory_handoff"):
+            memory_handoff.publish(cfg, root, stage, row, current["formal_windows"][index])
         print(json.dumps({"stage": "segment_completed", "segment": segment}), flush=True)
+    if through_segment < 7:
+        state["status"] = "paused"
+        save(root / "state.json", state)
+        return state
     final = read(root / "workspace/reports/segment_7/metrics.json")
     save(root / "summary.json", {"synthetic": state["synthetic"], "segments": state["results"],
          "final_continuous_account_metrics": final,
@@ -653,7 +648,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "start", "status"))
     parser.add_argument("--config", required=True, type=pathlib.Path)
+    parser.add_argument("--through-segment", type=int, choices=range(1, 8),
+                        help="暂停在指定正式段结束后，默认完成七段")
     args = parser.parse_args()
+    if args.through_segment is not None and args.action != "start":
+        parser.error("--through-segment 只用于 start")
     try:
         cfg = config(args.config.resolve())
         root = pathlib.Path(cfg["runs_root"]) / cfg["run_id"]
@@ -664,7 +663,8 @@ def main():
         with exclusive(root):
             prepare(cfg, root)
             try:
-                result = start(cfg, root) if args.action == "start" else read(root / "state.json")
+                result = (start(cfg, root, through_segment=args.through_segment or 7)
+                          if args.action == "start" else read(root / "state.json"))
             except Exception as exc:
                 failed = read(root / "state.json")
                 if failed["status"] != "completed":

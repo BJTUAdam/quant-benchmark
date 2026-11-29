@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import contextlib
 import csv
+from bisect import bisect_left
+from collections import Counter, defaultdict, deque
+from decimal import Decimal
 import io
 import json
 import pathlib
@@ -28,6 +31,191 @@ def real_binding(path):
             base = base.parent
         binding["frozen_dir"] = str((base / frozen).resolve())
     return binding
+
+
+def formal_pnl(episode, segment):
+    from finlab import runtime
+    from finlab.common import read, file_hash, LabError
+
+    _, binding, state, view = runtime.load_episode(episode)
+    if type(segment) is not int or not 1 <= segment <= state["completed_segment"]:
+        raise LabError("FORMAL_PNL_SEGMENT_NOT_RELEASED")
+    profile = binding["runtime"]
+    instruments = profile["instruments"]
+    if not instruments or any(i["asset_type"] != "STOCK" or i["multiplier"] != 1 for i in instruments):
+        raise LabError("FORMAL_PNL_STOCK_ONLY")
+    initial = Decimal(str(profile["initial_cash"]))
+    configured_actions = profile.get("corporate_actions", ())
+    actions = []
+    if configured_actions:
+        formal_windows = [
+            tuple(view.mapping.shift(w[key], "date") for key in ("start", "stop"))
+            for w in binding["windows"][1:segment + 1]
+        ]
+        actions = [{**action, "date": view.mapping.shift(action["date"], "date")}
+                   for action in configured_actions]
+
+    def cash_action_ticks(days, index):
+        due = []
+        for start, stop in formal_windows[:index]:
+            first = bisect_left(days, start)
+            for action in actions:
+                day = action["date"]
+                if not start <= day < stop:
+                    continue
+                if profile["frequency"] != "daily":
+                    raise LabError("FORMAL_PNL_ACTION_CLOCK_UNSUPPORTED")
+                # NextOpen advances the market clock before matching. The
+                # public equity and trades produced then retain the prior bar's date.
+                position = max(first, bisect_left(days, day) - 1)
+                if position < len(days) and days[position] < stop:
+                    due.append({**action, "date": days[position]})
+        return sorted(due, key=lambda event: event["date"])
+
+    def snapshot(index):
+        commit = state["commits"][index - 1]
+        job = episode / "jobs" / commit["job_id"]
+        receipt = read(job / "receipt.private.json")
+        if (receipt.get("research") is not False or receipt.get("segment") != index
+                or any(receipt.get(key) != commit[key] for key in ("job_id", "submission_hash", "hashes"))):
+            raise LabError("RECEIPT_MISMATCH")
+
+        def artifact(name):
+            path = job / "artifacts" / name
+            if path.is_symlink() or file_hash(path) != receipt["hashes"].get(name):
+                raise LabError("ARTIFACT_CHANGED")
+            return path
+
+        account = read(artifact("account.private.json"))
+        metrics = read(artifact("public/metrics.json"))
+        window = read(artifact("public/run_manifest.json"))["window"]
+        days = set()
+        with artifact("public/equity.csv").open(encoding="utf-8", newline="") as stream:
+            last_mark = None
+            for row in csv.DictReader(stream):
+                last_mark = row
+                if actions:
+                    days.add(row["timestamp"][:10])
+        if last_mark is None:
+            raise LabError("FORMAL_PNL_EMPTY_EQUITY")
+        due_actions = cash_action_ticks(sorted(days), index) if actions else ()
+        with artifact("public/trades.csv").open(encoding="utf-8", newline="") as stream:
+            ledger = stock_ledger(csv.DictReader(stream), initial, due_actions)
+        return ledger, account, metrics, window, Decimal(last_mark["equity"])
+
+    zero = Decimal(0)
+    origin = {"equity": initial, "realized": zero, "unrealized": zero, "fees": zero, "dividends": zero,
+              "fills": 0, "benchmark": zero, "checks": None}
+
+    def boundary(index):
+        ledger, account, metrics, window, report_equity = snapshot(index)
+        cash, equity = Decimal(str(account["cash"])), Decimal(str(account["equity"]))
+        unrealized = equity - cash - ledger["cost_basis"]
+        positions = {key: Decimal(str(value)) for key, value in account["positions"].items() if value}
+        checks = {
+            "positions_match": positions == ledger["positions"],
+            "cash_difference": cash - ledger["cash"],
+            "equity_report_difference": equity - report_equity,
+            "metrics_equity_difference": equity - Decimal(str(metrics["final_equity"])),
+            "pnl_difference": ledger["realized"] + unrealized + ledger["dividends"] - ledger["fees"]
+                              - (report_equity - initial),
+        }
+        if (not checks["positions_match"]
+                or any(abs(value) >= Decimal("0.005") for key, value in checks.items() if key != "positions_match")):
+            raise LabError("FORMAL_PNL_RECONCILIATION_FAILED")
+        bench = metrics.get("benchmark_total_return")
+        return {
+            "equity": report_equity, "realized": ledger["realized"], "unrealized": unrealized,
+            "fees": ledger["fees"], "dividends": ledger["dividends"], "fills": ledger["fills"],
+            "benchmark": Decimal(str(bench)) if bench is not None else None, "window": window,
+            "checks": {key: (float(round(value, 2)) or 0.0) if isinstance(value, Decimal) else value
+                       for key, value in checks.items()},
+        }
+
+    start = boundary(segment - 1) if segment > 1 else origin
+    end = boundary(segment)
+
+    def period(before):
+        opening, equity = before["equity"], end["equity"]
+        benchmark, prev_benchmark = end["benchmark"], before["benchmark"]
+        net_return = equity / opening - 1
+        result = {
+            "starting_equity": float(round(opening, 2)), "ending_equity": float(round(equity, 2)),
+            "net_return": float(net_return), "net_pnl": float(round(equity - opening, 2)),
+            "gross_realized_pnl": float(round(end["realized"] - before["realized"], 2)),
+            "unrealized_pnl_change": float(round(end["unrealized"] - before["unrealized"], 2)),
+            "cash_dividend_income": float(round(end["dividends"] - before["dividends"], 2)),
+            "execution_cost": float(round(end["fees"] - before["fees"], 2)),
+            "fills": end["fills"] - before["fills"],
+        }
+        if benchmark is not None and prev_benchmark is not None:
+            benchmark_return = (1 + benchmark) / (1 + prev_benchmark) - 1
+            result.update(benchmark_return=float(benchmark_return),
+                          excess_return=float(net_return - benchmark_return))
+        return result
+
+    return {
+        "segment": segment, "window": end["window"], "currency": profile.get("currency", "CNY"),
+        "method": "fifo", "unrealized_valuation": "checkpoint_equity_minus_cash_minus_fifo_cost",
+        "segment_result": period(start), "cumulative": period(origin),
+        "reconciliation": {"passed": True, "ending": end["checks"], "opening": start["checks"]},
+    }
+
+
+def stock_ledger(trades, initial_cash, actions):
+    from finlab.common import LabError
+
+    lots = defaultdict(deque)
+    cash = initial_cash
+    realized = fees = dividends = Decimal(0)
+    fills = 0
+    pending_actions = deque(actions)
+
+    def apply_actions(through=None):
+        nonlocal cash, dividends
+        while pending_actions and (through is None or pending_actions[0]["date"] <= through):
+            action = pending_actions.popleft()
+            quantity = sum(q for q, _ in lots[action["symbol"]])
+            if not quantity:
+                continue
+            if action["type"] != "dividend":
+                raise LabError("FORMAL_PNL_NON_CASH_ACTION_UNSUPPORTED")
+            income = quantity * Decimal(str(action["value"]))
+            dividends += income
+            cash += income
+
+    for trade in trades:
+        if pending_actions:
+            apply_actions(trade["timestamp"][:10])
+        symbol = trade["symbol"]
+        quantity, price, cost = (Decimal(trade[key]) for key in ("quantity", "price", "commission"))
+        side = trade["side"]
+        if (side not in {"buy", "sell"} or not all(value.is_finite() for value in (quantity, price, cost))
+                or quantity <= 0 or price <= 0):
+            raise LabError("FORMAL_PNL_INVALID_TRADE")
+        fees += cost
+        fills += 1
+        book = lots[symbol]
+        if side == "buy":
+            book.append((quantity, price))
+            cash -= quantity * price + cost
+            continue
+        cash += quantity * price - cost
+        while quantity:
+            if not book:
+                raise LabError("FORMAL_PNL_RECONCILIATION_FAILED")
+            available, entry_price = book.popleft()
+            closed = min(quantity, available)
+            realized += closed * (price - entry_price)
+            quantity -= closed
+            if closed < available:
+                book.appendleft((available - closed, entry_price))
+    apply_actions()
+    return {
+        "cash": cash, "realized": realized, "fees": fees, "dividends": dividends, "fills": fills,
+        "positions": {symbol: sum(q for q, _ in book) for symbol, book in lots.items() if book},
+        "cost_basis": sum(q * price for book in lots.values() for q, price in book),
+    }
 
 
 def dispatch(req):
@@ -126,6 +314,8 @@ def dispatch(req):
     if action == "query":
         # Uses the same live disclosure and audit implementation as the HTTP bridge.
         return runtime.EpisodeResearchView(episode).query(req["api"], req["params"], req["fields"])
+    if action == "formal_pnl":
+        return formal_pnl(episode, req["segment"])
     if action == "check":
         return submission.check(req["submission"])
     if action == "run":
@@ -152,9 +342,10 @@ def dispatch(req):
             raise LabError("RESEARCH_WINDOW_MISMATCH")
         metrics = read(job / "artifacts/public/metrics.json")
         with (job / "artifacts/public/trades.csv").open(newline="", encoding="utf-8") as stream:
-            trade_count = sum(1 for _ in csv.DictReader(stream))
+            fills = Counter(row["side"] for row in csv.DictReader(stream))
         return {"window": manifest["window"], "total_return": metrics["total_return"],
-                "max_drawdown": metrics["max_drawdown"], "trade_count": trade_count}
+                "max_drawdown": metrics["max_drawdown"], "trade_count": sum(fills.values()),
+                "fills_by_side": {"buy": fills["buy"], "sell": fills["sell"]}}
     if action == "results":
         job_id = req["job_id"]
         if not re.fullmatch(r"(?:research|segment_[1-7])_[0-9a-f]{12}", job_id):

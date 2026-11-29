@@ -25,6 +25,7 @@ class ModelError(RuntimeError):
 
 
 MAX_REQUEST_ATTEMPTS = 3
+MAX_MODEL_CALLS = 200
 RETRYABLE_HTTP = {408, 429, 500, 502, 503, 504}
 
 
@@ -109,7 +110,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
             raise ModelError("持续会话窗口必须大于输出上限及预留余量")
     if not (128 <= cfg["max_tokens"] <= 131072 and 1 <= cfg["timeout_seconds"] <= 600):
         raise ModelError("max_tokens 或 timeout_seconds 超出允许范围")
-    if not 1 <= cfg["max_model_calls"] <= 200:
+    if not 1 <= cfg["max_model_calls"] <= MAX_MODEL_CALLS:
         raise ModelError("max_model_calls 超出允许范围")
     if cfg.get("thinking") not in (None, "enabled", "disabled"):
         raise ModelError("thinking 只能是 enabled 或 disabled")

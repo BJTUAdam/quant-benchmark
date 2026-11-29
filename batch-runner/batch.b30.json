@@ -1,0 +1,343 @@
+{
+  "batch_id": "b30swe",
+  "runner_root": "../trajectory-runner",
+  "python": "../trajectory-runner/.venv/bin/python",
+  "template": "../trajectory-runner/benchmark/finlab.v2.b30.example.json",
+  "out_dir": "../trajectory-runner/benchmark/results/batches",
+  "concurrency": 1,
+  "max_attempts": 2,
+  "retry_backoff_seconds": 60,
+  "job_timeout_seconds": null,
+  "launch_interval_seconds": 20,
+  "per_job_memory_mb": 4096,
+  "export_html": true,
+  "jobs": [
+    {
+      "id": "q03",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/q03/binding.private.json"
+      }
+    },
+    {
+      "id": "q04",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/q04/binding.private.json"
+      }
+    },
+    {
+      "id": "q05",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/q05/binding.private.json"
+      }
+    },
+    {
+      "id": "q06",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/q06/binding.private.json"
+      }
+    },
+    {
+      "id": "q08",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/q08/binding.private.json"
+      }
+    },
+    {
+      "id": "q09",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/q09/binding.private.json"
+      }
+    },
+    {
+      "id": "stk100-072",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/STK100-072/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/stock-daily"
+      }
+    },
+    {
+      "id": "mina-002",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-002/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-003",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-003/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-008",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-008/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-015",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-015/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-018",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-018/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-020",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-020/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-025",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-025/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-032",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-032/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-034",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-034/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-048",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-048/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "mina-060",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINA-060/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/minute",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "minf-003",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINF-003/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-minute-calibrated",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "minf-005",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINF-005/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-minute-calibrated",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "minf-006",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINF-006/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-minute-calibrated",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "minf-008",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/MINF-008/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-minute-calibrated",
+        "stage_warning_seconds": 2160,
+        "stage_urgent_seconds": 3060,
+        "stage_hard_seconds": 3600
+      }
+    },
+    {
+      "id": "fut2y-001",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-001/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    },
+    {
+      "id": "fut2y-007",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-007/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    },
+    {
+      "id": "fut2y-008",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-008/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    },
+    {
+      "id": "fut2y-012",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-012/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    },
+    {
+      "id": "fut2y-014",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-014/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    },
+    {
+      "id": "fut2y-017",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-017/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    },
+    {
+      "id": "fut2y-023",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-023/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    },
+    {
+      "id": "fut2y-027",
+      "task": {
+        "kind": "bound_task",
+        "binding": "../make-task/task_generator/work_v2/b30/platform_private/tasks/FUT2Y-027/binding.private.json"
+      },
+      "overrides": {
+        "finlab_root": "../make-task/task_generator/work_v2/b30/runtime-local/futures-daily-calibrated"
+      }
+    }
+  ]
+}
