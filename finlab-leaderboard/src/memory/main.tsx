@@ -1,17 +1,17 @@
 import {
-  Activity, ArrowDown, ArrowUp, ArrowUpDown, BookOpen, ChartNoAxesColumn, Database, History,
+  Activity, ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesColumn, Database, History,
   Info, Layers, ListTree, Minus, Network, Puzzle, Timer, Trophy,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Batch, BatchEntry, GroupSummary, colors, decimal, duration, loadBatch, loadBatchIndex, percent, points, summarize } from "./data";
 import { BatchOverview, BatchPicker } from "./BatchOverview";
+import { MemoryDesign } from "./MemoryDesign";
 import { TaskDetails } from "./TaskDetails";
 import "./memory.css";
 
 const pages = [
   { id: "ranking", label: "对照榜单", icon: Trophy },
-  { id: "methods", label: "评测方法", icon: BookOpen },
   { id: "design", label: "mem-plugin 设计", icon: Layers },
 ] as const;
 
@@ -193,46 +193,6 @@ function Ranking({ batch, taskCount, onInspect }: {
   );
 }
 
-function Methods() {
-  return (
-    <section className="reading-panel" aria-labelledby="method-title">
-      <h1 id="method-title"><BookOpen size={27} aria-hidden="true" />评测方法</h1>
-      <dl>
-        <dt>题集与对照</dt>
-        <dd>每批使用自己的题集。首批导入的是 FinLab Work v2 原始十题，t01–t08、q08、q09。每题先研究，再完成七个保留账户状态的正式阶段。同一批中逐题校验数据版本、时间窗口、账户规则和模型预算。</dd>
-        <dt>批次</dt>
-        <dd>各批次分别对照自己的无记忆基线，每个条件每题各取一条历史有效轨迹。2026-11-25 的 SWE-2 批次包含四个开源框架，2026-11-23 的 DeepSeek Flash 批次包含日线频率修复后测试的 mem-plugin。</dd>
-        <dt>财务指标与单位</dt>
-        <dd>取七阶段结束的连续账户结果。收益差以百分点（pp）表示。例如 4% 相对 1% 为 +3 个百分点。最大回撤以负值展示，越接近 0 越浅。市场基准收益来自原始回测报告，和无记忆组的对照指标各自展示。缺失指标显示为“—”。</dd>
-        <dt>记忆指标</dt>
-        <dd>按历史轨迹里的 MCP 工具名计数，覆盖题数为至少发起一次检索或写入的题数。各框架保留当时使用的接入配置。计数范围止于 Agent 发起的调用，服务内部操作、调用成功率、相关性与检索质量需要额外证据。</dd>
-        <dt>运行开销</dt>
-        <dd>采用模型调用计数和七阶段记录耗时，不同批次的服务状态及并发条件可能有差异。历史轨迹中的用量记录覆盖不齐，本版以调用次数为统一口径。</dd>
-      </dl>
-    </section>
-  );
-}
-
-function Design() {
-  return (
-    <section className="reading-panel" aria-labelledby="design-title">
-      <h1 id="design-title"><Layers size={27} aria-hidden="true" />mem-plugin 的设计</h1>
-      <p>作为独立 MCP 服务部署。Agent 通过授权请求读写记忆，服务按用户、namespace 和 scope 隔离数据。基准测试为每次运行提供独立的记忆空间。</p>
-      <h3>从原子记录到可追溯的高层记忆</h3>
-      <ol className="levels">
-        <li><span>L0</span><strong>原子记忆</strong><p>记录可独立理解的事实、事件或决定。</p></li>
-        <li><span>L1</span><strong>主题记忆</strong><p>归纳同一主题或事件的发现。</p></li>
-        <li><span>L2</span><strong>领域记忆</strong><p>归纳跨主题、可复用的规律。</p></li>
-        <li><span>L3</span><strong>用户画像</strong><p>沉淀有持续证据的偏好和目标。</p></li>
-      </ol>
-      <h3>写入与召回</h3>
-      <p>PostgreSQL 在同一事务中保存原子记忆、审计和后台任务记录。后台在证据充分时生成上层记忆，并保留到原始记录的来源关系。</p>
-      <p>召回时可以按时间和结构化字段过滤，用关键词检索。启用向量检索时用 RRF 融合候选，重排可独立配置。</p>
-      <p className="design-note">此处描述当前实现。榜单中的历史 mem-plugin 版本见 DeepSeek Flash 批次，轨迹仅展示当时留存的观测指标。</p>
-    </section>
-  );
-}
-
 function Leaderboard({ batches }: { batches: BatchEntry[] }) {
   const [page, setPage] = useState<Page>("ranking");
   const [batch, setBatch] = useState<Batch | null>(null);
@@ -277,6 +237,12 @@ function Leaderboard({ batches }: { batches: BatchEntry[] }) {
     heading?.scrollIntoView({ block: "start" });
   }
 
+  function navigate(nextPage: Page) {
+    if (nextPage === page) return;
+    setPage(nextPage);
+    window.scrollTo(0, 0);
+  }
+
   return (
     <>
       <a className="skip-link" href="#content">跳到正文</a>
@@ -289,7 +255,7 @@ function Leaderboard({ batches }: { batches: BatchEntry[] }) {
           <nav aria-label="记忆评测导航">
             {pages.map(({ id, label, icon: Icon }) => (
               <button key={id} type="button" aria-current={page === id ? "page" : undefined}
-                onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" />{label}</button>
+                onClick={() => navigate(id)}><Icon size={16} aria-hidden="true" />{label}</button>
             ))}
           </nav>
         </div>
@@ -309,8 +275,7 @@ function Leaderboard({ batches }: { batches: BatchEntry[] }) {
             </>}
           </>
         )}
-        {page === "methods" && <Methods />}
-        {page === "design" && <Design />}
+        {page === "design" && <MemoryDesign />}
       </main>
       <footer className="site-footer">FinLab · 记忆对照实验</footer>
     </>
