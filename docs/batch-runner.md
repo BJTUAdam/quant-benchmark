@@ -51,7 +51,7 @@ PY
 docker image save "${images[@]}" | ssh benchmark-host 'docker image load'
 ```
 
-4. 进入服务器上的仓库根目录并安装环境。把根目录 `.env.example` 复制为 `.env`，填写 `OPENAI_API_KEY`，确认 SWE 模型、网关和温度。`mem-plugin` 使用自己的 `.env` 和 PostgreSQL。初始化后设置 `LLM_PROVIDER=openai_compatible`，填写独立的 `MEM_PLUGIN_OPENAI_BASE_URL`、`MEM_PLUGIN_OPENAI_API_KEY`，并设置 `MEM_PLUGIN_OPENAI_MODEL=devin/swe-2`、`MEM_PLUGIN_OPENAI_TEMPERATURE=0` 和 `EMBEDDING_ENABLED=false`。如沿用重排，填写 `RERANK_*` 并启用 `RETRIEVAL_RERANK_ENABLED`。
+4. 进入服务器上的仓库根目录并安装环境。把根目录 `.env.example` 复制为 `.env`，填写 `OPENAI_API_KEY`。样例使用 Kirin 网关的 `deepseek-v4.1-flash`，温度为 0。`mem-plugin` 使用自己的 `.env` 和 PostgreSQL。初始化后设置 `LLM_PROVIDER=openai_compatible`，将根目录示例中的地址和模型分别填入 `MEM_PLUGIN_OPENAI_BASE_URL` 和 `MEM_PLUGIN_OPENAI_MODEL`，单独填写 `MEM_PLUGIN_OPENAI_API_KEY`，并设置 `MEM_PLUGIN_OPENAI_TEMPERATURE=0` 和 `EMBEDDING_ENABLED=false`。如沿用重排，填写 `RERANK_*` 并启用 `RETRIEVAL_RERANK_ENABLED`。
 
 ```bash
 uv sync --project trajectory-runner --locked --extra mcp --python 3.12
@@ -71,4 +71,4 @@ uv sync --project make-task/task_generator --python 3.12
 
 示例写入 `trajectory-runner/benchmark/results/batches/<batch_id>/`。`runs/` 保存各条轨迹，`logs/` 保存日志，`batch.db` 保存调度状态，`report.json` 和 `report.csv` 提供批次汇总。
 
-B30 的默认批次目录为 `trajectory-runner/benchmark/results/batches/b30swe/`。使用 `./batch-runner/start.sh status batch.b30.json` 查看进度，使用 `./batch-runner/start.sh report batch.b30.json` 更新汇总。
+B30 的默认批次目录为 `trajectory-runner/benchmark/results/batches/b30ds41/`。使用 `./batch-runner/start.sh status batch.b30.json` 查看进度，使用 `./batch-runner/start.sh report batch.b30.json` 更新汇总。

@@ -9,8 +9,8 @@
     "binding": "../../make-task/task_generator/work_v2/b30/platform_private/tasks/q03/binding.private.json"
   },
   "provider": "openai_compatible",
-  "base_url": "http://8.216.60.181:3425/v1",
-  "model": "devin/swe-2",
+  "base_url": "http://kirin-ai.com:39889/ai-gateway/v1",
+  "model": "deepseek-v4.1-flash",
   "api_key_env": "OPENAI_API_KEY",
   "output_token_parameter": "max_tokens",
   "context_mode": "fresh",

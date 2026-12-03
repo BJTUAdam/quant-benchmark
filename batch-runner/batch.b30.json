@@ -1,5 +1,5 @@
 {
-  "batch_id": "b30swe",
+  "batch_id": "b30ds41",
   "runner_root": "../trajectory-runner",
   "python": "../trajectory-runner/.venv/bin/python",
   "template": "../trajectory-runner/benchmark/finlab.v2.b30.example.json",
