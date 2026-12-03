@@ -1,0 +1,17 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+
+## 研发轮次 1 · MINF-008 首版提交
+- 实现跨月双腿退出策略：entry_start 建仓，exit_start..exit_deadline 窗口平仓，
+  `exit_mode` 支持 oneshot / cap 两种节奏；每腿记录 target/filled/open_qty/order_ids，
+  on_trade 累计成交；截止后 flatten_market 兜底，跨段通过 memory 延续意图。
+- 依据已披露样本（07-15、08-01、08-07 ft_mins + fut_basic）确认日盘三节结构
+  与薄腿情形；离线对照显示截止受限时 oneshot 完成率高于 cap（07-15 600 手：
+  残余 99 vs 137 手），故默认 `exit_mode=oneshot`，`cap_frac=0.25` 备用。
+- memory schema=1，字段：phase/pair/legs/open_hedge_gap/exit_done/entry_done/audit；
+  后续维护需在 initialize 中按 schema 迁移，不可清空。
+- run_backtest 验证通过（execution_verified）；尚未产生平台正式段指标。
+

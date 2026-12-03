@@ -1,0 +1,13 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发段（stage 0，可见至 2400-08-07）
+
+- 首版：FU 三月份曲率均值回复，`curv = P_mid − (P_near + λ(P_far − P_near))`，`|curv|>10` 入场、`<4` 或反向扩大 10pt 或持仓 10 日平仓。
+- 整数手：mid 6 手，近远按 λ≈0.5 各 3 手；一阶斜率残余 ≤ ±15 lot·day。
+- 数据勘误：`fut_basic` 桥接不接受 `fut_code`/`fut_type`（`PARAMETER_NOT_REPLAYABLE`），改为无筛选参数。
+- 止损参数扫描：`stop_widen=10` 最优（研发期 +1,712 CNY，最差 −1,249 CNY）。
+- memory schema v1：pos/triple/legs/entry_curv/entry_day/last_resid，全部 JSON 原生类型；initialize 用 `setdefault` 兼容后续段延续。
+- 执行文件已经 `run_backtest` 验证可运行。
+

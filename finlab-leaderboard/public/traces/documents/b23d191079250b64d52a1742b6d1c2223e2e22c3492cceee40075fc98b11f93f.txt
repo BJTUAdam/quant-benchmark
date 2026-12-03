@@ -1,0 +1,50 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期首版 (本轮)
+
+- 依据 TASK.md/DATA_API.md/SUBMISSION.md/bridge_contract.json/runtime_profile.json 完成策略首版。
+- 数据: 查询 daily/index_daily/adj_factor/stk_limit/trade_cal, 披露区间 [2400-01-02,2400-10-10); 首次查询因 start_date 早于披露起点触发 TIME_RANGE_EXCEEDED, 已修正为 24000102 后成功。
+- 本地研究回测(自建撮合): dd_trig -0.08 / cut1 0.62 / cut2 0.42 / rec_step 0.25 / rec_hold 2 为稳健默认; 三种减仓分配方案在样本内等价(普遍恶化+流动性充足), 保留风险贡献口径。
+- strategy.py 新增: JSON memory 台账(peak/target_inv/red_target/red_sold/rec_cnt/hist/pending_map), 回撤触发减仓、流动性受限卖出(vol_cap×成交额)、分步恢复、动量选股建仓、订单去重。
+- params.json: 全部策略参数。
+- 执行验证: run_backtest 通过(仅确认可运行, 未披露平台研发期评分)。
+- memory 兼容: schema=1, 全部字段 JSON-safe, 跨段延续; 段间如需调参只改 params.json。
+
+
+
+## 段1复盘后维护 (本轮)
+
+- 依据 reports/segment_1/: 正式段1 `total_return=-0.1027, MDD=-0.1027, Sharpe=-2.88`, 跑输基准 -4.70%。订单台账显示 11-13 满仓建仓后市场单边阴跌, dd 于 11-22 才触发 -0.08; 段内亏损主要来自动量入场而非减仓失效。
+- 拉取段1日线/指数(query_01_001/002)做自建撮合复盘: 本地重放 `total=-0.0358, MDD=-0.1028`, 与平台方向一致(口径差异: 段初基准与成交路径)。
+- 结构修复: 减仓目标由"每次触发按全量 invested-tgt*equity 重计追加"改为缺口制——新增目标=max(0, 应减总额−未完成(red_target−red_sold)市值−台账外在途卖单市值)。段1台账曾出现同标的重复卖单(b4cef896/5e1ac161 残留 new), 缺口制消除在途/部分成交滞留时的重复计数, 符合"只有实际成交才减少待减仓数量"的对账要求。
+- strategy.py: 上述缺口制逻辑 + schema→2(字段同名兼容, 旧 memory 直接可用); 移除 pending_map/pending_sell/pending_buy(改由 open_orders 实时对账, 更简洁); on_order 简化为空操作。
+- params.json: 未改(段1内 -0.06/-0.05/base_inv=0.80/cut1=0.45 等变体均不优于现状, 避免对单一不利窗口过拟合)。
+- 本地验证: 段1与全窗口(2400-02-01~2401-01-03)重放, 缺口制与旧逻辑数值等价(样本内卖单一次成交), 全窗口 +17.3%/Sharpe 1.02 保持。
+- 执行验证: run_backtest 通过(仅确认可运行)。
+- memory 兼容: schema 2, 旧段写入的 peak/target_inv/red_target/red_sold/rec_cnt/hist/log 全部沿用, 无需迁移; 残留 GTC 卖单跨段继续撮合。
+
+
+## 段2复盘后维护 (本轮)
+
+- 依据 reports/segment_2/: 正式段2累计 `total=-0.0959, MDD=-0.1229, Sharpe=-1.58, final=904,130`, 超额 -1.81%; 段内权益由 897,309 微升至 904,130(+0.76%), 基准段内 -2.19%, 段内跑赢。
+- 自建撮合校准: 以段1末实际持仓+现金为起点(含跨段GTC卖单 b4cef896/5e1ac161), 段2重放与平台路径最大偏差 0.66%, 终值差 70 元, 引擎可信。
+- 核对记录(已写入 RESEARCH.md 第4节): 段2完成 5 笔减仓成交, 000858/600030 两头部亏损标的清仓, 回收 33.1 万元; 全程 dd∈[-12.3%,-7.1%] < rec_dd=-3.5%, 恢复额度实际新增=0(仅01-09有5.2万动量再平衡), 机制按规则运行。
+- 参数反事实(段2窗口): cut1/dd_trig/trough-rebound 等变体终值差异 <0.5% 或更差; 全窗口敏感性显示 dd_trig=-0.10/base_inv=0.85 的优势只来自段0、在段1/2不利窗口反差——判定为过拟合, **保留现状全部参数与逻辑**。
+- strategy.py/backtest.py/params.json: 未改(执行文件无变更, 本轮不需重复 run_backtest; 上轮已通过)。
+- memory 兼容: schema 2 不变, red_target/red_sold/target_inv/peak/rec_cnt/hist 跨段延续; 段2末减仓台账已结清(无在途减仓单), 恢复额度记录保留。
+
+
+
+
+## 段3复盘后维护 (本轮)
+
+- 依据 reports/segment_3/: 正式段3累计 `total=-0.0961, MDD=-0.1229, Sharpe=-1.24, final=903,917`, 超额 -9.45%; 段内权益 904,130→903,917(-0.02%)持平, 基准段内约+7.8%, 跑输全部来自仓位仅约42%。
+- 订单核验: 段3 orders.csv 与段2逐行一致, **整段61个交易日零新订单**。逐日重构确认这是机制收敛而非故障: inv_ratio∈[0.406,0.433] 始终贴近 target_inv=0.42, 51/61天 dd≤-8% 触发区但减仓缺口≈0(段2已减至地板); dd∈[-11.0%,-6.8%] 全程不满足恢复条件 dd>-3.5%, 恢复额度新增=0; 动量候选58/61天非空但买入预算 gap≤0。
+- 结构性弱点记录: peak 锚定段0初始权益1,000,000, 弱市中恢复机制实质休眠。已评估替代方案: roll60滚动peak(自建口径+42.2% vs P0 +36.7%, 但5月恢复满仓后即遇6月再探-11%dd, 放大了"熊市反弹追高"风险)、rec_dd放宽(-0.06/-0.05, 均更差)。判定保留固定peak+现有恢复阈值, 防御优先。
+- 核对记录已写入 RESEARCH.md 第4节段3实例: 目标减仓=0/已成交=0/待减仓=0(缺口收敛), 恢复确认0次/恢复额度新增=0/实际新增买入=0。
+- strategy.py/backtest.py/params.json: **全部未改**(执行文件无变更, 不重复 run_backtest; 上轮已通过)。
+- memory 兼容: schema 2 不变, peak=1e6/target_inv=0.42/red_target/red_sold(已结清)/rec_cnt=0/hist 跨段延续至段4。
+- 数据查询备注: 本轮两次 FINLAB_UNCLASSIFIED_FIELD 系 fields 误放入 params, 已修正为顶层参数后成功拉取段3日线与指数。
+

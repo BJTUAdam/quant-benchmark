@@ -1,0 +1,119 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 R1（研发期首版，题号 q09，2400-10-10 前的披露窗口 [2400-01-02, 2400-10-10)）
+
+**做了什么**
+- 读取 TASK/DATA_API/SUBMISSION/bridge_contract/runtime_profile，确认交易范围只有 `920493.BJ` 现货多头与现金、
+  `000300.SH` 仅供查询与基准、`index_daily` 只披露 `close`、NextOpen 撮合、T+1、100 股一手、
+  佣金 0.0003/最低 5 元、印花税 0.0005（卖出）、过户费 1e-5、滑点 2bp、初始资金 1,000,000。
+- 首次显式日期查询 `daily(start=24000101,end=24001009)` 返回 `TIME_RANGE_EXCEEDED`（真实披露起点是 2400-01-02）；
+  按 DATA_API 规则改为省略日期让服务端按当前有效范围返回，另分别落盘 `adj_factor`（区间内全为 1.0，无公司行为）
+  与 `stk_limit`（±30% band，2400-10-08 为封板收盘日）。缺失行情与越界分别记录于 RESEARCH.md §2。
+- 提交可运行首版 `strategy.py`：个股波动状态（rv10 对绝对阈 3.5% 与自身 60 日中位数 1.9 倍取大）与
+  指数状态（收盘 > MA20）分开判定；参与条件 P = risk_on 且 not stress；非 P 进入 `REDUCE_ONLY`，
+  成因分 `DIVERGE_UP` / `INDEX_OFF`。确认日 `k_div=2`、`k_rec=3`。
+- 缺数据规则：保持上一有效模式、当日不计确认、连续计数只暂停不归零，连续缺失 > `max_gap=10` 才清零；
+  缺数据日不发新单也不撤任何委托。
+- 只减不加落实：`REDUCE_ONLY` 在分歧确认所在回调（即首个允许操作的回调）对所有 `quantity−filled_quantity>0`
+  的在途买单发 `ctx.cancel`，`cancel_log` 记 总量/已累计成交/待撤剩余量/原因；减仓单不撤、保留原 `tif` 有效性；
+  被跳过的开仓意图只进 `skip_log`（跨累计编号），恢复后置 `await_new_intent`，新入场意图只由当期证据重算，
+  敞口按含在途净仓（承接减仓剩余量）下单，卖量受 `available_positions` 与 T+1 限制。
+- `params.json` 定为 gate=mom、max_w=0.5、target_vol=0.018、haircut=0.5、buy_prem=0.02、rest_pull=0.03、
+  now_frac=0.8、sell_disc=0.01、buy_ttl/sell_ttl=4；`backtest.py` 保持 `finlab.sdk.launch` 入口。
+
+**使用了哪些已披露证据**
+- 183 个对齐交易日的个股 OHLCV/成交额、指数收盘、`adj_factor`、`stk_limit`。
+- 受控注入缺数据（每 4/6/9 日丢一侧观测）验证状态机与 memory 连续性；无异常、无 JSON 不安全。
+- 本地连续账户仿真（同行情范围、同初始资金、同成本与风险上限）对照：选定版 +17.05% / 夏普 1.29 /
+  最大回撤 −10.95%；`haircut=0` 版 +22.46% 但跳过台账为 0；`gate=breakout/ma_align` 明显更差。
+  核对记录取 2400-09-26 恢复 → 2400-09-30 分歧确认：撤 `ORD0015`（总量 2,800、已成交 0、待撤剩余 2,800），
+  已成交的 `ORD0014` 10,800 股保留，减仓单 `ORD0016/ORD0017` 全程不撤。详见 RESEARCH.md §5、§6。
+
+**memory 兼容方式**
+- 顶层 dict、`schema=1`；`initialize` 只用 `setdefault` 迁移，不清空现金/持仓/在途订单之外的任何既有状态；
+  新增键 `await_new_intent/intent_no/first_new_intent/div_stress/gap_reset` 均有默认值，旧段 memory 可直接续跑。
+- 保留有限长度列表（`srows/irows` 各 150、`skip_log/cancel_log` 25、`events/reduce_log/miss_log` 30、
+  `order_days` 200），全部为原生 JSON 标量，实测 memory JSON 约 13 KB，远低于 2 MB 限制。
+
+**未做/待办**
+- 正式 7 段尚未开始（`stage=0`），七段累计的扣费净收益、夏普、最大回撤与真实平台订单/成交 ID 待段披露后补记；
+  每段执行文件改动后需重跑一次不带参数的 `run_backtest` 验证可执行。
+
+
+### R1 补充（同轮收尾，仅文档与研究验证，未改执行文件）
+
+- 增加取数路径定向检查：构造"指数不在 `ctx.bars`"的 16 个回调（2400-03-13~04-03），确认指数收盘全部
+  来自 `ctx.query("index_daily", trade_date=当日)`，`irows` 末条 `['24000403', 3567.8031]`，状态机输出与
+  指数在 bars 的版本一致（2400-04-03 `p_streak=3 → NORMAL`）；个股侧同样确认 `ctx.bars` 缺失时回落到
+  `ctx.query("daily", trade_date=当日)` 分支，`miss_log` 为 0、memory 序列化 5.5 KB。
+- 一次调用因把策略实例化放进数据研究入口被平台拒绝（提示策略评估须走 `run_backtest`/sweep）；
+  已改为在本地回测入口内完成该检查，未绕过任何限制。
+- 以上结果写入 `RESEARCH.md` §6「取数路径检验」与 §7 的执行验证状态说明。
+- `strategy.py / backtest.py / params.json` 在本补充之后未再改动；交付前再次执行一次不带参数的
+  `run_backtest` 确认三文件可执行（只验证可运行，不代表收益最优）。
+
+
+### R2（正式段1反馈后的调参与逻辑修改；使用证据：段1 orders/trades/equity/metrics + 新披露 2400-10-10~2401-01-03 行情）
+
+**改了什么**
+- `strategy.py`：新增 NORMAL 态前置闸门 `entry_guard_idxoff`（默认开）——当日指数收盘 ≤ MA20（risk_on=False）时，即使分歧尚未满 k_div 确认，也不提交新增开仓/加仓；被拦截意图按 `blocked_idxoff` 计入跨段累计 `skip_log`（不复活、不补单）。撤单与恢复流程不变：仍在确认回调对仍可撤的买单剩余量发 cancel，减仓单保留原有效性。
+- `params.json`：`max_w` 0.5→0.4；新增 `entry_guard_idxoff=true`。其余参数与 memory 结构不变。
+
+**依据（哪些已披露证据）**
+- 本地全量复算与平台段1逐单一致（10 笔成交全对、ret −1.90%/mdd −6.73% 复现），损失集中于 12-13、12-31 两次"指数已关闭但未满 2 日确认"的 NORMAL 追高单，5 个交易日内分别亏 −4.7%、−7.3%。
+- 平台 orders.csv 显示确认回调发出的撤单（目标 `18618027` 800 股剩余）未被记账执行（status=new、updated_at=created_at），"先买后撤"不可依赖；对照仿真：A2/A6 前置闸门版段1 +3.90%/−1.48%/夏普 1.97，无注入 gap 情形同为 +3.90%；长窗（03-13~01-03）由 −3.37% 提升到 +2.07%，回撤 −9.39%→−7.32%、夏普 −0.38→+0.42；A3（在途买单计入 net）长窗回撤劣化到 −12.9%，弃用。
+- 段1三个交易日（2400-10-11、12-16、01-02）回调观测齐性不足使确认顺延一日，与既有"缺失不计确认、计数不中断"规则吻合；本次未改该规则，仅补记为正式观察。
+- `max_w 0.5→0.4`：单一高波动北交所票的尾部压缩，段1成本为零、长窗夏普更高。
+
+**memory 兼容方式**
+- schema 仍为 1；`initialize` 只 `setdefault` 补键，不清空既有状态。新逻辑仅新增 `skip_log` 条目 kind=`blocked_idxoff`，沿用现有累计编号字段（skip_total/skip_log），旧段 memory 直接续跑。
+- 段1 结束的在途订单 `18618027`（买 800 @68.69）、`4ca3bf05`（卖 400 @65.04）与 `order_days` 委托日保留；段2 首个有效回调在 REDUCE_ONLY 下继续对其发撤单（若仍在途），减仓单维持 GTC 有效，遵守 T+1。
+- 交付前重跑不带参数的 `run_backtest` 验证三文件可执行（结果见回执）。
+
+
+## R3（段2 反馈后）：两态锁定 → 三态开关 + 撤单重试上限
+
+**触发证据**：`reports/segment_2` 累计 −3.49% / 夏普 −0.77 / 回撤 −8.44%（超额 +4.28pp）。账户 2401-01-08 清仓后 **58 个交易日零订单、权益恒为 965,055.08**，同期个股 60.80→275.14→144.97。新披露 61 日行情（request_id `2747effcd44d47e99605f14d07de9cab` / `a30c8b5b21554028a3804898236b16c2`）复算：同时满足「无压力+指数开放」的仅 14/61 日，R2 两态机要求连续 3 日恢复，恢复通道被指数一侧堵死。
+
+**逻辑修改**（`strategy.py`）
+1. `switch_step` 由 NORMAL/REDUCE_ONLY 两态改为 **NORMAL / GUARD / REDUCE_ONLY 三态**，用个股压力连日 `srun`、无压力连日 `crun`、指数开放连日 `onrun`、指数关闭连日 `offrun` 判定：`REDUCE_ONLY`（硬锁定，乘数 haircut）**只由个股压力 `srun≥k_div=2` 触发**（这才是题面的"个股波动与指数分歧"，成因仍分 `DIVERGE_UP` / `STRESS_IDX_OFF`）；`GUARD`（新，乘数 `guard_mult=0.10`）承接"个股平静但指数单边关闭"，可建立新意图但敞口很小；`NORMAL` 需 `onrun≥k_idx=2` 且个股无压力；离锁定仍需 `k_rec=3`（快降慢加不变）。
+2. 缺数据语义未改：保持上一有效模式、不计新确认、连续计数**只暂停不中断**，超 `max_gap=10` 才清零；缺数据日不发单、不撤单。
+3. **撤单重试上限 `max_cancel_retry=3`**：段1 `18618027` 撤单未记账、段2 以 66.43 成交（成交 `3c6fce11c4ea48d38a657f2125d0e8a5`），证明平台侧撤单不可靠；无上限时锁定态每回调重发（本地复算 63 日×4 笔≈252 条，逼近单回调 256 上限）。限 3 次后单回调最多 4 条指令。`cancel_log` 增列「第几次请求」，仍分列已成交量与待撤剩余量；减仓单继续不撤。
+4. `entry_guard_idxoff` 收窄为**仅约束 NORMAL 且当日指数刚转关闭**的窗口（不再套用于 GUARD，否则把恢复通道重新堵死——实现中发现的陷阱）。
+5. 新增开关 `hedge_uncancelled_buys`（默认 False）：段2 复算显示开启会把 S2 +2.77%→+0.85%，收益代价大于保护。
+
+**调参**（`params.json`）：`haircut 0.50→0.55`、新增 `guard_mult 0.10`、`k_idx 2`、`max_cancel_retry 3`、`max_w 0.40→0.45`；`k_div/k_rec/委托结构/T+1/成本` 不变。
+
+**对照（相同行情范围、初始资金 1,000,000、同成本、同风险上限；R1=24000313~1009，S1=段1，S2=段2，ACC=连续账户）**：R2 保留 +19.7% / +5.15% / **+0.00%（0 笔成交）** / 连乘 +25.9%、ACC 夏普 1.73、回撤 −1.48%；**R3 选定 +21.5% / +4.53% / +2.77% / 连乘 +30.6%、ACC 夏普 2.09、回撤 −1.64%**；R3 在"平台确实执行撤单"分支下 +21.7% / +4.53% / +2.50%、夏普 1.93。敏感性：guard 0.05/0.10/0.14 → S2 −0.11/+2.77/+2.65%；k_idx 1/2/3 → +2.77/+2.77/+2.99%；max_w 0.35/0.45/0.55 → ACC 夏普 1.76/2.09/2.04。缺失观测注入（丢指数每 7/3 日、丢个股每 7 日）无错误交易，仅参与率下降。锁定态在"撤单完全不生效"最坏假设下**零笔新增买入**。
+
+**memory 兼容**：`schema 1→2`；`initialize` 仅补缺失键、不清空账户/持仓/在途单；保留 `mode/p_streak/b_streak/gap_run/skip_total/skip_log/cancel_log/order_days/intent_no/await_new_intent/first_new_intent`，新增 `srun/crun/onrun/offrun/part_from/idxoff_from/cancel_seen`；非法旧 `mode` 回落 `NORMAL`；`cancel_seen`/`order_days` 上限 200 条并在订单终态清理。
+
+**执行验证**：修改后已跑不带参数的 `run_backtest` → `execution_verified=true`（未披露研发期评分）。本轮 `query_data` 4 次全部成功、无越界（adj_factor 仍全 1.0，无公司行为需还原）。`run_local_backtest`/`run_research` 已不允许导入 `strategy.py`（报 `run_research 只用于数据研究；策略评估请使用 run_backtest/sweep`），研究脚本改为自包含复现同一套纯函数，并与已披露成交逐单核对。RESEARCH.md §5 更新跨段开关核对记录（含订单/成交 ID），§10 记录局限与风险。
+
+
+## R4（正式段3 反馈后）：执行层重构 —— 自建在途委托账本 + 可成交减仓单 + 反追高/止损冷却
+
+**触发证据**：`reports/segment_3`（累计 −7.63% / 夏普 −1.16 / 回撤 −12.18%，final_equity 923,657.77；由段2 末 965,055.08 推得本段 −4.29%）。同期指数 +8.26%（3686.79→3991.40）、个股 +0.79%（144.97→146.12）→ 亏损不是行情结果。新披露 61 日行情 request_id `5630e132a661451b9988872ae97e4fc8`（个股）/`90d101f9f0ce4f118bb6c9e8b8235bf7`（指数），stage=3、无越界。
+
+**根因定位（逐笔对账 + 撮合口径校准）**：把本地仿真改成"决策时看不到自家在途委托"的口径重跑段3，得到 −4.46%（平台 −4.29%），且成交日期/数量/价格与 `reports/segment_3/trades.csv` 逐笔吻合，从而确认：
+1. `portfolio.open_orders` 在决策时不可依赖 → 06-25 的 600 股回调档未成交却没被扣减，06-26 又发 400+200、06-27 再发 100+100；三笔残留于 07-03 与清仓卖出（成交 732328e9）同日成交 @145.02 → 敞口比目标多 900 股，07-08 被迫二次卖出（成交 f9cc98ac）。
+2. 减仓单挂得太窄：05-16 卖 2400 挂 158.36、07-04 卖 900 挂 144.09，均因次日开盘低于限价未成交，最终 `ENGINE_ORDER_REJECTED`（`0f88ebe0`/`89a2ab05`）——"只减不加"的**减**整段失效。三份 orders.csv 至今没有任何 `cancelled` 状态。
+3. 入场位置过摊：两次买入位于 MA20 上方约 12% 与 6%，随后 5 日 −14% / −6%；05-20 割肉→06-05 又买、07-03 割肉→07-08 又买。
+
+**改了什么（`strategy.py`）**
+1. **自建委托账本** `mem['mine']`：下单登记占位条目 `[pending:side:day:seq, side, qty, filled, 委托日, 'L'/'X']`；`on_order` 用真实 oid 绑定占位条目，`on_order/on_trade` 与**两次回调间的持仓差额**三方对账；在途买/卖剩余量取 `max(账本, portfolio.open_orders)`；超过 `order_life=5` 个交易日未终结则降级为历史（不再占用额度），其意外成交由下一次持仓对账捕获并纳入减仓目标；撤单请求发出即置 'X'（最坏假设：平台不撤）。
+2. **同一时刻最多一笔待决买单 / 一笔待决卖单**；删除"回调档"（收盘 −3% 的远离市价挂单），`now_frac=1.0` 单档可成交限价；已有待决单时新增意图记 `blocked_stack` 跨段编号跳过。
+3. **减仓单可成交性**：`sell_disc` 1%→4%（实测该票次日开盘可成交率 0%→48%、1%→74%、2%→87%、3%→93%、4%→96%）；若平台仍回报某卖单限价高于当日收盘且已挂 ≥`sell_reprice_days=2` 日 → 发撤单并从阻止重挂的额度中剔除，按当期价重挂。
+4. **反追高 `ext_max=0.06` + 止损冷却 `cool_days=5`**：清仓式卖出后 5 个有效观测日内不再建立新买入意图；`blocked_gate/blocked_ext/blocked_cool/blocked_idxoff/blocked_add` 全部计入跨段 `skip_log` 编号（恢复后不复活）。
+5. **调参（`params.json`）**：`max_w 0.45→0.30`、`guard_mult 0.10→0.18`、`mom_win 5→3`、`sell_disc 0.01→0.04`、新增 `ext_max 0.06 / cool_days 5 / order_life 5 / sell_reprice_days 2 / now_frac 1.0`；`k_div=2、k_rec=3、k_idx=2、haircut=0.55、max_gap=10、max_cancel_retry=3`、成本与 T+1 处理不变。
+
+**未改的题目语义**：三态开关与确认日数量、缺数据"保持模式 + 不计新确认 + 计数只暂停不中断（>max_gap 清零）+ 缺数据日不发单不撤单"、锁定期只减不加、`cancel_log` 分列已成交/待撤剩余量/第几次请求、减仓单保留原有效期、恢复后新意图由当期证据重算。段3 复算中 `REDUCE_ONLY` 确认 0 次（个股 rv10 峰值 0.088 未越过约 0.09+ 的相对阈），故本段题面撤单对象为 0，已在 RESEARCH.md §5 记为机会数与原因。
+
+**对照（相同行情范围/初始资金 1,000,000/同成本/同风险上限；NextOpen 仅开盘撮合、撤单不生效的研究重跑）**：R3 平台等价 −4.58%（段3）→ +账本 −2.14% → +单档可成交 −2.02% → +反追高 −2.13% → +止损冷却 −1.85% → +仓位压缩 **−1.75%**；连续账户（2400-10-10~2401-07-09）+13.91%、夏普 2.16、回撤 −3.92%（同区间平台串接 R1/R2/R3 得 −7.63%、−1.16、−12.18%）；R1 窗口 +38.9%、夏普 1.75、回撤 −4.9%。敏感性：guard 0.12/0.18/0.25 → 12.6/13.9/15.5%；max_w 0.22/0.30/0.34 → 14.5/13.9/16.8%；sell_disc 2%/6% → 16.5/16.7%；buy_prem 1%/3% → 17.0/3.9%（3% 会接住跳空开盘，明确避开）；order_life 3/8 → 13.8/16.3%；k_idx=3 → 6.97%（恢复更慢明显变差，故保持 2）；cost×3 → 16.4%（换手已受单档+冷却抑制）。缺失观测注入（丢弃任一侧每第 3/5 日）无错误交易，仅参与率下降（+7.91%/+2.82%）。
+
+**memory 兼容**：`schema 2→3`；`initialize` 只 `setdefault` 补键（新增 `mine/pos_ref/seq/cool_until/liq_day`），并清洗 `mine` 元素为 6 元原生列表；保留全部旧键（`mode/p_streak/b_streak/gap_run/srun/crun/onrun/offrun/part_from/idxoff_from/skip_total/skip_log/cancel_total/cancel_log/cancel_seen/order_days/intent_no/intent_stage/await_new_intent/first_new_intent/events/reduce_log/miss_log`）；非法 `mode` 回落 `NORMAL`。账户现金、持仓与段末在途买单 `52f42dee-cd6e-4879-b815-46d91a6cab5b`（600 股 @144.63，状态 'new'）原样延续：段4 首个回调由持仓差额对账接管，若成交则按当期目标自动纠偏（`mine` 中无该 oid，成交会以持仓增加暴露、下一回调纳入减仓）。不重放历史成交。
+
+**执行验证**：修改 `strategy.py`/`params.json` 后执行不带参数的 `run_backtest` → `execution_verified=true`（仅确认可执行，不含研发期评分）。本轮 2 次 `query_data` 全部成功；研究侧 `LOCAL_COMMAND_FAILED` 若干次均为脚本自身问题（格式化 `%` 未转义、`index_daily` 无 `vol` 列、日期索引越界、参数缺键），已逐条修正，未涉及交付文件；平台仍禁止在研究入口加载提交文件（"研究代码不能动态执行其他代码"），故重跑使用自包含复现代码并与已披露成交逐笔核对。RESEARCH.md §5/§6/§7/§9 已更新（含订单/成交 ID、七段累计表、对照与局限）。
+

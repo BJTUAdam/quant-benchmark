@@ -1,0 +1,70 @@
+# FU 动态保证金下的仓位容量 — 研究记录
+
+## 研究问题
+在现金与保证金约束下估计 FU 组合的下单容量，比较"静态预算"与"按账户状态动态缩量"两种口径。
+
+## 数据与可见性
+- 数据源：`fut_daily`（桥接）。研发期披露 `[2400-01-02, 2400-08-08)`；第 1 正式段后披露扩展至 `[2400-01-02, 2400-10-24)`，`visible_until=2400-10-23`。
+- 合约：绑定 `bridge_contract.json` 中 35 个 FU 分合约；`fut_basic` 接口当前返回 `PARAMETER_NOT_REPLAYABLE`，合约元信息（乘数、保证金率、到期日）以 `runtime_profile.json` 绑定为准。
+- 越界处理：`start_date` 早于 `24000102` 会整次 `TIME_RANGE_EXCEEDED`；查询参数里多带 `limit` 报 `INVALID_QUERY`（本轮已遇到，去掉后成功）。
+- `query_data` 调用时 `limit`/`offset` 不能放进 `params`（由桥接分页规则单独处理）。
+
+## 静态参数来源
+`runtime_profile.json` instruments：
+- multiplier = 10（全部 FU）
+- margin_ratio：多数 0.20；FU2506 为 0.15；FU2602–FU2609 为 0.14；FU2610–FU2612 为 0.11
+- expiry_date 逐合约列出
+- commission/slippage 绑定为 0；实际回执显示仍收取了小额手续费（见下）
+
+## 容量估算假设
+- 每手保证金 `per_lot = close * multiplier * margin_ratio`（用当日可见 close 估算）。
+- **动态预算**：`avail = equity * (1 - buffer_pct) - margin_used`，`lots_cap = floor(avail / per_lot)`。buffer_pct = 0.10。
+- **静态预算（对照）**：`avail = initial_cash * static_budget_pct`（1,000,000 * 0.40），不随账户盈亏/占用变化。
+- 目标敞口上限：`lots_tgt = floor(max_notional_pct * equity / (close*mult))`，max_notional_pct = 0.50。
+- 下单手数 = min(lots_tgt, lots_cap)，向下取整；预计占用 ≤ 可用资金。
+
+## 策略逻辑（当前版 dyn_v2 / schema=3）
+1. 每日 `on_bars` 按当日可见 `vol` 选主力合约（max volume）。
+2. 对主力合约计算 `momentum_window = 10` 日动量；正做多、负做空。
+3. 目标手数受 `max_notional_pct` 与容量上限（动态）双重约束。
+4. 平仓统一在 step-1 循环处理：凡 `sym != dom`（含换月旧仓）或 `days_to_exp <= expiry_buffer` 即平，**不再单独走 roll 分支**。
+5. 用本地 `busy_syms` 集合跟踪"平台未完成订单 + 本回调已发订单"的合约；因 `ctx.order` 不同步更新 `portfolio`，防止同一回调对同一合约重复下单。
+6. `memory.cap_log` 记录每次下单决策的 cash/equity/margin_used/lots_cap/basis/lots_tgt/lots_static_cap/mom。
+
+## 第 1 正式段结果（platform metrics.json）
+- total_return = **+8.60%**（final_equity = 1,086,028.04）
+- daily_sharpe = **2.754**，max_drawdown = **−6.45%**
+- scope = cumulative_checkpoint_history，synthetic = false，settlement_mode = settlement_mark
+
+## 第 1 段执行诊断：发现并修复一处重复下单
+`orders.csv` / `trades.csv` 显示 **2400-10-14 决策日**（撮合于 10-15 开盘）同一回调对 `FU2411.SHF` 发了三笔相关委托：
+- `83b844d8` sell 16 `close`（step-1 非主力平仓）
+- `3ceaf1f0` sell 16 `open`（旧 roll 分支对 `last_dom` 又发了一次平仓）→ **意外形成 16 手空头**
+- `078ebdb7` buy 17 `FU2501` `open`（新主力）
+
+根因：`ctx.order` 不同步更新 `ctx.portfolio`，旧 roll 分支用 `pending_syms`（只含平台未完成订单，不含本回调刚发的），导致对同一合约重复平仓。该 16 手空单次日（10-16）被动量翻多信号以 3167 买回（卖在 3230），**侥幸盈利约 +6,300**，但属未预期风险敞口。
+
+**修复（dyn_v2）**：删除独立 roll 分支，平仓统一进 step-1；引入 `busy_syms` 记录本回调已发合约，杜绝同一回调重复下单。其余逻辑、参数不变。
+
+## 本题核对记录（一次资金限制相关决策）
+第 1 段最接近"资金约束影响下单"的是 **2400-10-14 决策日的换月**（equity 已从 1e6 升到 ~1.05e6，且存在在途持仓占用）：
+- 可见现金 cash ≈ 1,014,000、equity ≈ 1,049,000（段内权益峰值附近）
+- margin_used（持仓 FU2411 16手，按 10-14 close 3245 ×10×0.20 ≈ 51,920）
+- 新主力 FU2501 close 10-14 = 3067，per_lot ≈ 3067×10×0.20 = 6,134
+- 动态 avail = 1,049,000×0.9 − 51,920 ≈ 892,180 → lots_cap ≈ 145
+- 静态对照 avail = 400,000 → lots_static_cap ≈ 65
+- lots_tgt = floor(0.5×1,049,000 / 30,670) = 17 → 实际开 17 手 FU2501
+- 账户总保证金（成交后）：FU2501 17×3050×10×0.20 ≈ 103,700（equity.csv 10-15 margin_used = 97,552.8，与估算口径因 NextOpen 成交价 3050 与 close 差存在偏差）
+- 结论：本段资金约束仍未收紧（lots_tgt=17 远小于两条 cap）；`basis` 日志与订单 `078ebdb7` 对应。动态 vs 静态差异仍只在权益回撤/占用升高时才会显现。
+
+## 执行障碍与限制
+- `fut_basic` 当前 `PARAMETER_NOT_REPLAYABLE`：合约元信息改用绑定 runtime_profile。
+- `query_data` 的 `params` 不可含 `limit/offset`（报 `INVALID_QUERY`）；分页由桥接规则处理。
+- 绑定手续费为 0，但回执中实际出现小额 commission（4.76~25.93），说明平台按成交额计了费；研究中按回执实际值核对。
+- 撮合按 NextOpen，单腿/部分成交已在本段出现（同一平仓+开仓同日不同腿）；策略对每合约只保留一笔活动净订单。
+- 容量估算用 close，实际 NextOpen 成交价不同 → per_lot_margin 为估算口径。
+
+## 验证状态
+- 本地对照回测（研发期）：已执行。
+- 平台 `run_backtest` 执行验证：本轮代码修改后重新验证（见下）。
+- 第 1 段正式指标：已由平台输出（上表）。第 2–7 段未运行。

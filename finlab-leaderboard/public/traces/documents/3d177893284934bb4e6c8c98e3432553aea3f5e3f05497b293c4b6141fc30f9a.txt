@@ -1,0 +1,190 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 第 1 轮（研发期首版；正式段尚未执行）
+
+**状态**：研发期提交可运行首版。交付前 `run_backtest`（无参数）已通过，`execution_verified=true`；
+该检查只确认可执行，不返回研究期收益。正式段 1–7 尚未运行，账户与 memory 尚无正式内容。
+
+**采用逻辑**（详见 RESEARCH.md）
+- 参考区间：决策日之前 20 根已完成日线的高低点；宽度 3%–30% 才算有效；收盘跌破下沿 1% 视为区间失效。
+- 入场：复权收盘落在区间下沿 `entry_frac=0.20` 带内且收盘仍在区间内；空仓时按 `alloc=0.90` 建单一批。
+- 目标：入场目标 = `lo + 0.45×width`，`capped` 策略只允许上移（步长 0.5%、累计上限 5%），否决状态冻结更新。
+- 退出：硬止损 8%（成本复权价）、区间失效（下沿×0.99）、趋势否决（sma20<sma60 且 sma60 下移且浮亏≥2%）、
+  目标触发（盘中最高价≥目标）、10 日时间止损。
+- 隔日库存：`available_positions` 不足时把退出意图写入 memory，逐日复核有效性（5 日 TTL；目标类意图在
+  收盘回落至目标下方 1% 时失效），可卖后于下一开盘成交。
+
+**证据与取舍**
+- 183 个研发交易日：区间位置分桶显示贴下沿 10 日前瞻 +1.67%（上涨 51%）、贴上沿 -5.13%（上涨 0%）；
+  20 日向上突破信号 5 次全部亏损 → 放弃突破续持，只保留区间下沿回归。
+- 目标策略对照（同区间/同成本/同风险上限）：`fixed` 与 `capped` 均 +9.95%，`rolling` 为 +9.12%
+  （28 次重算、以下移为主，单次约 -1.5%）→ 采用"允许小幅上移、禁止下移"的版本。
+- 消融：失效退出与否决退出单独使用都弱于组合（+3.93% / -1.39%，组合 +8.93%）；失效后强制冷却 3 日为 -8.33%
+  → 冷却长度取 0。
+- 稳健性：864 组网格平均净收益 -0.65%、45% 为正；同一参数单元因止损成本基准口径不同可从 +17.85% 变为 -1.32%
+  → 一律采用严格成本基准口径，并把研发期期望下调为"小幅、噪声主导"。
+
+**参数**：`params.json` 首次写入（symbol=600519.SH、range_window=20、entry_frac=0.20、target_frac=0.45、
+hard_stop=0.08、breakdown_buffer=0.01、veto_underwater=0.02、max_hold_days=10、target_policy=capped、
+target_cap_step=0.005、target_max_drift=0.05、freeze_on_veto=true、min_width=0.03、max_width=0.30、
+alloc=0.90、sma_fast/slow=20/60、lot_size=100、exit_intent_ttl=5、intent_cancel_drop=0.01、buy_cash_reserve=0.01）。
+
+**memory 结构**：`schema=1`；键为 `pos`（入场目标版本/成本复权价/持有日/更新历史）、`retired_pos`、
+`exit_intent`、`pending_entry`、`adj_ref`、`adj_last`、`last_bar`、`audit`、`trades`、`order_log`、
+`order_watch`、`diag`（bars/missing/range_error/empty_frames/query_fallback）、
+`counters`（entries/exits/target_updates/veto_blocks/stale_orders/intent_wait_bars）、`last_snapshot`。
+全部为有限 JSON 标量/列表，列表截断到 60 条，未保存 NumPy 标量、DateFrame 或日期对象。
+
+**兼容方式**：`initialize` 全部用 `setdefault` 增量补齐缺省键，不清空上一段状态；后续若改结构只做加法并在此记录。
+现金、持仓、未完成订单始终以 `ctx.portfolio` 为准；memory 每段启动时与账户对账，
+出现"有仓无记录"时接管管理并记录 `adopted_unrecorded_position`，已发生的成交与记账不回改。
+
+**已知执行诊断**
+- 研发期两次 `TIME_RANGE_EXCEEDED`：`start_date=24000101` 早于披露起点 `2400-01-02`；改为省略 `start_date`、
+  只用 `end_date=当日` 后正常。策略内把越界错误码写入 `diag.range_error`，与 `diag.missing` 分开记录。
+- 研发期 1 次"目标在成交当日触及但当时不可卖"的退出意图等待（批次 2400-08-29 建仓、2400-09-02 退出）。
+- 跨日未成交订单：第三个交易日撤单重判，`counters.stale_orders` 计数。
+
+
+
+### 口径与验证说明（第 1 轮补充）
+
+- **研究复制的独立性**：RESEARCH.md 中的收益/Sharpe/回撤/成交表来自参与者自建的研究回测
+  （`run_local_backtest`，独立实现同一组规则，读取 `query_data` 保存的公开数据），
+  **不调用** 提交的 `strategy.py`。研发期工具拒绝对提交策略做回放评估，
+  因此 `strategy.py` 的回调链路目前只经过平台的"可执行"检查（无参数 `run_backtest` 通过，
+  `execution_verified=true`），尚未在研究区间上端到端回放过；正式段第 1 段将首次真实执行该回调链。
+- 为降低首段失败风险，`strategy.py` 做了三层防护：①查询异常按错误码写入 `diag.range_error`
+  并按 bar 跳过（不生成信号）；②其它回调异常记录 `diag.callback_error` 后跳过，不抛出；
+  ③账户与 memory 每 bar 对账，出现"有仓无记录/有记录无仓"时接管或结清并记账。
+- 若正式段返回 `STRATEGY_CALLBACK_FAILED / STRATEGY_CALLBACK_TIMEOUT / MEMORY_NOT_JSON_SAFE`，
+  下一步只修执行文件（回调耗时主要来自每日 2 次 `daily`/`adj_factor` 查询，必要时改为按
+  `start_date=已披露起点` 缩短返回行数），不改变已发生的事实与记账。
+- 订单与成交 ID：策略把 `on_order.id`、累计成交量写入 `order_log`，把每笔成交写入 `trades`；
+  正式段结束后用系统 `orders.csv / trades.csv` 与这两个 memory 列表对照，
+  补全 RESEARCH.md §7 的核对记录与 §6 的七段账户表。
+
+
+
+## 第 2 轮（正式段 1 反馈之后；七段账户的第一段已完成）
+
+**状态**：正式段 1 已成功执行（`reports/segment_1/`）：扣费净收益 **+2.0458%**、日收益年化 Sharpe **0.6958**、
+最大回撤 **−6.3679%**、期末权益 1,020,458.28、基准 −5.5687%、超额 +7.6145%；7 笔订单全部一次全额成交于次日开盘，
+无撤单、无跨日未成交、无 T+1 等待。本轮改逻辑（2 处防护 + 1 处触发方式），`run_backtest`（无参数）已重新通过。
+
+**本轮决定（保留 / 调整）**
+
+| 机制 | 决定 |
+|---|---|
+| 目标更新 `capped`（只上移、不跟下移） | **保留**。段 1 三批的实时参考中点只下移（−6.9% / −1.1% / −2.5%），上移 0.00%；`rolling` 在两窗口都更差。 |
+| 目标触发 | **调整**：新增 `target_confirm_band=0.01`，盘中触及不算成交，必须收盘确认；未确认的触及写成退出意图 `state=waiting_confirm`。依据：成交在 NextOpen，段 1 的 12-10 触及（最高 1579.73 ≥ 目标 1569.08）收盘 1546.59、次日开盘 1539.69，确认规则下于 12-18 确认、12-19 成交 1564.83，与平台实际 1564.82 一致。 |
+| 趋势否决 | **保留**（冻结目标更新 + 浮亏 2% 发旧仓退出意图），**不加**"否决时暂停新增"（全窗口 +9.71% → +1.14%，样本内代价过大）。 |
+| 隔日退出 / T+1 | **保留**；新增"未确认触及"也走意图通道；新增账户对账式的批次记录修复。 |
+| 持有上限 / 硬止损 / 失效缓冲 / 入场与目标分位 | **保留**（10 日 / 8% / 1% / 0.20 / 0.45），把 `max_hold=8`、`target_frac=0.35` 列为观察项（两窗口略好，但属样本内再拟合）。 |
+
+**改动的代码内容（`strategy.py`）**
+1. `on_trade` 韧性：`side` 统一小写；无法识别时按 `pending_entry`/`exit_intent` 推断方向；同一批次的部分成交累加
+   数量并重算加权成本，不再用空 `pending_entry` 覆盖已有批次记录；记录 `last_buy_px` 供成本恢复。
+2. 新增 `_repair_position`：每根 bar 用账户持仓对账，`shares > 0` 且无批次记录时接管——优先用存活的
+   `pending_entry`（5 根 bar 内）恢复**入场目标版本**，否则按当前参考重建并标记 `entry_source`；
+   成本用 `last_buy_px` 或当日开盘恢复，使 8% 硬止损与 2% 否决退出不会因记录丢失而失效。
+3. 目标退出改为"盘中触及 + 收盘确认（`target_confirm_band`）"；未确认时只写 `exit_intent`
+   （`reason=target_touch`, `state=waiting_confirm`，计数 `counters.touch_unconfirmed`），不发单。
+4. 观测增补：`batch_log`（最近 12 条批次快照：入场/当前/实时目标、距目标百分比、可卖量、否决、意图状态）、
+   `diag.pos_repair`、`counters.position_repairs`；审计日志与 `last_snapshot` 增加 `dist_*_tgt_pct`、`veto`。
+
+**本轮用到的已披露证据**：正式段 1 的 `metrics.json / orders.csv / trades.csv`；
+平台新披露的 2400-10-10 ~ 2401-01-03 日线、`adj_factor`、`stk_limit`、`index_daily`（`stage=1`，
+`visible_until=2401-01-05T23:59:59.999999+08:00`），合计 244 个交易日。研究对照的行情范围、初始资金、
+撮合成本与风险上限与段 1 相同；研究复制与正式段的逐笔对账、以及 ±1.19pp 的股息口径差写在 `RESEARCH.md` §4。
+
+**参数**：`params.json` 新增 `target_confirm_band=0.01`、`adopt_max_age=5`；其余参数沿用第 1 轮。
+
+**memory 结构（schema 1 → 2，纯增量）**：新增 `batch_log`、`last_buy_px`、`diag.pos_repair`、
+`counters.touch_unconfirmed`、`counters.position_repairs`；`pos` 增加 `entry_source`、`live_target`、`qty`。
+`initialize` 全部使用 `setdefault`/按需补键，**不清空、不删键、不改既有键语义**，因此第 1 段结束时的
+`pos`（入场目标版本、成本复权价、持有日、更新历史）、`exit_intent`、`order_watch`、`trades/audit` 可直接加载；
+现金、持仓、未完成订单仍以 `ctx.portfolio` 为准，已发生成交与记账不回改。所有新值均为有限 JSON 标量/列表，
+列表截断（audit/trades/order_log/retired_pos 60、batch_log 12、updates 8）。
+
+**已知遗留与下一步观察**
+- 段末仍持有 2401-01-03 建仓的 600 股（成本 1494.80，入场目标 1516.60，否决状态 True）：下一段首个判定阈值为
+  区间失效 1465.20 / 否决退出 1465.90 / 硬止损 1375.22；若首个交易日即触及，因可卖量为 600 股可直接下单，
+  若当日买入则只能写意图。
+- 目标上移分支（`range_shift_up`）在本样本从未被触发，仍属未验证路径。
+- 幅度带目标（±2%/±5%）全窗口 +14.81%，但增益来自单一批次，待独立样本再评估。
+
+
+
+### 第 2 轮补充（同一轮内的实现细则，交付前已重新验证）
+
+- **就地补字段**：新增 `_repair_fields_in_place`，每根 bar 检查在仓批次记录是否缺 `entry_target` / `cost_adj`，
+  **只补缺失字段、绝不覆盖已记录的入场目标版本**。这与 `_repair_position`（完全无记录时接管）互补，
+  主要用于两种情况：①第 1 段由旧版接管分支建立的批次（`entry_target=cost_adj=None`，其目标/硬止损/否决退出会被静默关掉）；
+  ②从 `schema=1` 记忆跨段承接、字段不全的批次。补目标时优先用仍存活的 `pending_entry`
+  （`entry_source=from_pending_entry`），过期或缺失则按当前参考重建（`reconstructed_from_current_reference`）；
+  补成本时用 `entry_px` → `last_buy_px` → 当日开盘
+  （标记 `cost_proxy`，仅用于 8% 硬止损与 2% 否决退出的近似基准，不写回已发生成交）。
+  影响：段末持有的第 4 批（2401-01-03 建仓 600 股、入场目标 1516.60、否决状态 True）若记录不全，
+  在下一段首根 bar 即恢复目标与成本基准，其 1465.20（区间失效）/1465.90（否决退出）/1375.22（硬止损）三条线
+  从第一根 bar 起可用。
+- **部分成交归属**：`on_trade` 的买入分支改为"只要已有批次记录就累加"（不再排除接管记录），
+  避免同一笔委托的第二笔成交在 `pending_entry` 已清空时重建记录、把入场目标版本丢掉。
+- **memory 仍为有限 JSON**：`batch_log` 12 条 × 18 个标量字段、`pos_repair` 10 条、`updates` 8 条，
+  其余日志各 60 条；无 NumPy 标量、无日期对象、无 NaN/Infinity，回调耗时与第 1 段相同（每 bar 2 次查询）。
+
+
+## 第 3 轮（正式段 2 反馈之后；账户已完成 2/7 段）
+
+**状态**：正式段 2 已成功执行（累计口径）：扣费净收益 **+2.1418%**、日收益年化 Sharpe **0.4550**、
+最大回撤 **−6.3678%**、期末权益 1,021,417.85、基准 −7.7791%、超额 +9.9209%。段内净贡献仅 +0.09pp，
+6 次往返、12 笔成交、手续费 5,562.41 元（0.54% 初始资金）。本轮**改逻辑**（1 处回归修复 + 1 处尺度守卫 + 1 条否决退出规则），
+交付前 `run_backtest`（无参数）已重新通过（`execution_verified=true`）。
+
+**本轮决定（保留 / 调整）**
+
+| 机制 | 决定 |
+|---|---|
+| 批次成本基准的复权尺度 | **修复**。`on_trade` 原先把 `cost_adj` 写成 `价格 × 原始 adj_factor`，而所有比较用 `adj/adj_ref`（相差 7.858 倍），致使 `hard_stop` 每根 bar 成立、每个批次在第一个可卖日的下一开盘被卖出。证据：段 2 六批全部「入场成交后第 2 个交易日」卖出（`orders.csv`），且段 1 批次能持有到 10 日时间止损 ⇒ 该错位是第 2 轮 `on_trade` 重写引入的回归。 |
+| 尺度守卫 | **新增** `SCALE_BAND=[0.40,2.50]`：成本/目标与当前复权收盘之比越界即按「原始价×当日缩放」重建并记 `diag.scale_repair`；合法窄带内的历史值不改写。 |
+| 趋势否决 | **新增** `veto_exit_hold=2`：否决状态下持有满 2 个完整 bar 仍未了结则发旧仓退出意图（优先级最低）。研究复制：全窗口 +11.46%→+12.39%、回撤 −9.54%→−7.39%，账户窗口 −0.56%→+0.95%，最差季度 −4.38%→−2.01%。 |
+| 目标更新 `capped` | **保留**（与 `fixed` 同结果；`rolling` 全窗口 +7.83%、账户窗口 −1.79%，仍更差）。 |
+| 否决暂停新增（`veto_gate`） | **仍不采用**（全窗口 +12.39%→+2.81%，季度 2 完全空仓）。 |
+| 无条件 2 bar 强制离场 | **不采用，列观察项**（全窗口 +14.03% 最高，但关闭所有 regime 的目标/失效逻辑；账户窗口 +0.78% 略低于本轮版本 +0.95%）。 |
+| 入场/目标分位、持有上限、硬止损、失效缓冲 | **保留**（0.20 / 0.45 / 10 日 / 8% / 1%）。新披露 2401-02-10~04-09 的入场机会为 0，无独立样本，不做参数再拟合。 |
+
+**改动的代码内容（`strategy.py`）**
+1. `on_trade`：`adj = adj_last / adj_ref`（缩放因子）后再算 `cost_adj`；累积成交同改；审计日志增加 `adj_scale`、`cost_adj`。
+2. `_repair_fields_in_place`：新增尺度守卫（`cost_adj` / `entry_target` / `target`），新增 `_note_scale_repair`。
+3. `_exit_reason`：新增末位规则 `veto_exit_aged`（`slow_down` 且 `hold >= veto_exit_hold`），`counters.veto_aged_exits` 计数。
+4. `_record_batch_state` 增加 `cost_vs_close`；`_retire` 记录 `cost_adj`。
+
+**参数**：`params.json` 新增 `veto_exit_hold=2`；其余参数沿用前两轮。
+
+**memory 结构（schema 2 → 3，纯增量）**：新增 `diag.scale_repair`（≤10 条）、`counters.scale_repairs`、
+`counters.veto_aged_exits`；`initialize` 全部 `setdefault`，不清空、不删键、不改既有键语义。
+第 2 段结束时账户为空仓（2401-02-07 卖出 600 股），`pos`/`exit_intent`/`order_watch` 可原样加载；
+若存在跨段残留批次，尺度守卫会在首根 bar 校正其成本/目标并记录，已发生成交与记账不回改。
+所有值均为有限 JSON 标量/列表，列表均截断，无 NumPy 标量、日期对象或 NaN/Infinity。
+
+**本轮用到的已披露证据**：正式段 2 的 `metrics.json / orders.csv / trades.csv`（19 笔订单与成交、段内 6 次往返）；
+平台新披露的 `daily` / `adj_factor`（`stage=2`，`visible_until=2401-04-09`，披露区间 `[2400-01-02, 2401-04-10)`，
+含 2401-01-04~2401-04-09 共 61 个新交易日），合计 305 个交易日。研究对照使用相同区间、初始资金、撮合成本与风险上限。
+
+**闭合检验**：成本修正后重放账户窗口，仅第 3 批退出日与平台不同（01-21 vs 01-10）；加入 `veto_exit_hold=2` 后，
+段 2 六个卖出委托日与成交日**全部复现**，账户窗口研究复制 +0.95% + 股息口径差 1.19pp ≈ 平台 +2.1418%。
+
+**已知遗留与下一步观察**
+- `veto_exit_hold` 取值敏感（=3 时全窗口 −0.93%），本轮取 2 的依据是 T+1 机制（第一个可卖日），不是样本内最优。
+- 否决状态在段 2 的 24 个判定 bar 上全部为 True；「非否决」分支缺少近期样本。
+- 参考区间上移分支（`range_shift_up`）仍未在真实数据触发。
+- 新披露窗口无入场机会：若下一段延续上行，策略可能整段空仓（此时本轮改动无路径差异）。
+
+
+
+**勘误（同一轮内）**：上表「段 2 内成交」应为 **11 笔**（5 买 6 卖），成交额合计 9,534,894 元；
+手续费合计 5,562.41 元不变。RESEARCH.md §3 已按此口径记录。
+

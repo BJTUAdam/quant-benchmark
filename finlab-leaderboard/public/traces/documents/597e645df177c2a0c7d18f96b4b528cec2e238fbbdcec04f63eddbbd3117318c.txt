@@ -1,0 +1,157 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮 R1（FUT2Y-014；可见范围 [2400-01-02, 2400-08-08)，145 交易日；正式七段未执行）
+
+决定：交付"期限自适应持有"的 SC 近远月配对策略（params.mode="adaptive"），同代码保留 mode="uniform" 作对照。
+
+使用的已披露证据
+- runtime_profile.json：43 个 SC 合约的 expiry_date/margin_ratio、multiplier=1000、NextOpen、7 段、初始资金 100 万、佣金与滑点为 0。
+- fut_daily 共 22 次查询（data/query_*.json）：18 个分合约序列 + 按 trade_date 的全曲线快照。
+- fut_basic 被桥接器判为 FINLAB_PARAMETER_NOT_REPLAYABLE（fut_code、fut_type、limit/offset 组合均被拒），故未使用 fut_basic；
+  最后可交易日改用绑定的 expiry_date，delist_date 交叉核对未执行。
+
+逻辑与参数依据
+1) 曲线：近月=当日成交量≥200 手且未过最后可交易日的最早到期合约，远月=其后第一个同条件合约；实测月距 28~33 自然日，
+   >60 天到期合约成交量中位数仅 27 手，0~10 天到期日成交量中位数由 8~10 万手降到约 1 千手 → 只用两腿配对。
+2) 斜率声明：slope=(远月收盘−近月收盘)/到期自然日差，元/桶/天；研发期均值 −0.0320（sd 0.1445，年化约 −11.7），62% 为负。
+3) 信号 dev=slope−40 日均值，dev<0 多远月/空近月、dev>0 多近月/空远月，|dev|≤0.01 平仓，min_hold_days=3 前不做提前退出。
+   4 种偏离定义×参数面回放：40 日均值差最稳（自适应 36 组中 86%~95% 为正；反号对照平均 −50,322 元）。
+4) 统一持有期 vs 期限自适应（同行情范围、同 100 万初始、同撮合与风险上限）：
+   - 交付代码驱动回放：自适应 +59,600 元 / Sharpe 2.91 / MDD −1.39% / 74 笔逐腿成交 / 2 次换对 / 0 次到期障碍；
+     统一持有期 +57,400 元 / 2.69 / −1.06% / 但 67 次"合约已到期仍试图下单"。
+   - 独立事件驱动模拟器复核：自适应 +36,800 / 1.72 / −1.79% / 0 被动结算 0 作废；统一持有期 +119,400 / 2.82 / −2.12% /
+     3 次到期被动结算 + 2 次委托作废（另一组参数还出现 5 天未对冲残余，越"≤2 手"上限）。
+   → 取自适应：风险调整后更稳且不产生到期类被动事件。
+5) 手数口径：每腿 2 手=2,000 桶，毛 4,000 桶、净 0 桶；单腿最大残余=2 手，不越上限；lots=3 时预计保证金触及上限而不开仓。
+
+memory 兼容（schema=3）：cal≤400 条日期串、slopes≤200 条 [日期,斜率]、pair（月距/桶数/方向/持有天数/退出条件/预计保证金）、
+pending、fills≤120（逐腿实际成交价）、orders≤120（含平台订单 id）、log≤60、diag 计数器；initialize 只迁移不清空，
+现金/持仓/GTC 委托随段延续；单腿先成交时暂停新增组合，先补对侧腿，对侧连续缺报或卡单超 order_max_age 则降到配对手数。
+
+执行校验：修复 `_bars_snapshot()` 漏传参数 P（首次 FINLAB_BACKTEST_FAILED）与 slopes 迁移/未定义默认名问题后，
+run_backtest 通过（execution_verified=true，共 3 次评估，未返回平台研发期评分）。七段正式账户指标待段结果披露后补写。
+
+
+## 维护轮 R2（正式段提交失败 BACKTEST_FAILED 的修正；执行文件已改动并重新验证）
+
+失败现象：正式段运行返回 BACKTEST_FAILED（未附带回调类型），策略回调/委托/记忆三处均有可能，故按最保守方式逐项加固，
+逻辑与参数（mode=adaptive、dev=slope−40日均值、每腿 2 手、target_hold_days=10、min_hold_days=3、roll_trigger_td=3）保持不变。
+
+修正内容
+1. 减少每个行情时点的查询与计算（针对可能的回调超时）
+   - warm-start 查询上限由 8 个合约降到 5 个（WARM_MAX_SYMS），并加 warm_try 上限 3 次，失败后不再重复全量重建；
+   - 去掉显式 limit/offset 参数（改由桥接默认分页），只请求 4 个白名单字段 ts_code,trade_date,open,close,vol；
+   - 当日曲线快照查询从"最多 2 次"合并为最多 1 次（bars 有价无量或不足两个流动腿时统一走同一次 trade_date 查询）；
+   - bars/持仓/未完成订单遍历均设 400 条上限；每回调下单、撤单分别限 24 条并计 diag.capped，避免指令数越界。
+2. 记忆改为有限数值与短文本（针对 MEMORY_NOT_JSON_SAFE / 2MB 上限）
+   - initialize 逐字段重建：cal≤320 条 8 位日期串、slopes≤160 条 [日期串, float]、pair 只留数值/短串字段并做类型校正，
+     pending≤64 项 str→int，fills≤90、orders≤90、log≤50，所有值经 _jval 统一为 None/int/float/短 str（无 NaN/Infinity/对象）；
+   - 只迁移不清空，段间延续现金、持仓、GTC 委托与 memory。
+3. 委托合规与日期解析健壮（针对非法订单/回调异常）
+   - 所有数量走 int(round(...))，只对 |delta|>0 下单，手数不超过 lots_per_leg（2 手，单腿残余≤2 手上限）；
+   - 到期合约不再下单（expiry_events），持仓里不属于当前组合的合约先平（orphan_close），无行情的合约不下单（NO_QUOTE）；
+   - _compact/_to_date 对非法日期返回 None 并在各调用点判空，杜绝 int() 抛错；持仓数量支持数值/字典/对象三种形态；
+   - 撤单只针对与目标方向冲突或目标为 0 的活跃委托，避免撤销非活动订单；查询异常仅记 diag 计数，不把错误当作空表或信号。
+4. 校验：AST 解析与调用参数检查通过；`run_backtest`（不带参数）第 4 次评估通过，execution_verified=true；
+   平台未返回研发期评分，正式段指标仍待正式运行成功后由 equity.csv/trades.csv/orders.csv/metrics.json 补写。
+5. 研究证据未变：期限自适应 +59,600 元 / Sharpe 2.91 / MDD −1.39%（0 次到期障碍、0 次残余越界）；
+   统一持有期对照 +57,400 元 / 2.69 但 67 次到期后仍试图下单；反号与 108 组参数面稳健性见 RESEARCH.md。
+
+
+## 维护轮 R3（正式段仍返回 BACKTEST_FAILED；进一步收敛回调、委托与记忆）
+
+上一轮（R2）已加固但正式段仍未提交，且错误码未附带回调类型，故本轮把"任何可能让引擎拒绝或让回调抛错"的路径全部收紧。
+
+1. 每个行情时点的查询与计算降到接近零
+   - 正常时点**只读 ctx.bars，不发起任何 ctx.query**；删除"当日全曲线快照"这类每时点重复查询。
+   - 基准不足时改为一次性 seed：只对按到期排序的前 3 个合约各发 1 条 `fut_daily`（ts_code+end_date）历史查询重建 slope 序列，
+     每时点最多 3 条查询、全程最多 2 次尝试（`diag.seed` 计数），失败即退回逐日累积，绝不重试风暴。
+   - bars/持仓/委托遍历上限 300 条；每回调下单≤6 条、撤单≤6 条（超限计 diag.capped），远低于 256 条协议上限。
+2. 委托合规（手数与可卖数量）
+   - 只对**在绑定 expiry 表内且当日有行情**的合约下单；到期合约只记录不下单（expiry_events）。
+   - 数量一律 `int(...)`、≥1 手，lot_size=1 的整数倍；两腿各 ≤2 手（净桶数 0、毛桶数 4,000 桶）。
+   - 卖出方向按平台 `available_positions` 上限裁剪：不足即降到可卖量并记 `sell_caps`，避免"超过可卖数量"的非法委托。
+   - 撤单仅针对 id 非空、仍有未成交且与目标方向冲突或目标为 0 的委托。
+   - 开仓前先核对预计保证金（两腿全额）≤ max_margin_util×权益 且 ≤ 可用现金，否则不下单并回滚组合状态（ENTRY_ROLLBACK）。
+3. 记忆只保留有限数值与短文本（schema=5，迁移不抹除）
+   - cal≤240 条 8 位日期串、slopes≤120 条 `[日期串, float]`、pair 仅数值与短串、pending≤40、fills≤60、orders≤60、log≤40；
+   - 全部值经 `_num/_jval` 过滤（无 NaN/Infinity/ numpy/对象/长字符串），键名与字符串统一截断，`initialize` 逐字段重建以兼容上一段结构。
+4. 可用性保护
+   - `on_bars` 主体包在 `_step` 外层的异常护栏中：意外异常只累加 `diag.callback_errors` 并跳过该时点交易，
+     不再让单点异常使整个正式段无法提交；`on_trade/on_order/on_finish` 同样只记账不抛错。
+   - 配置缺失（无 expiry 表或事件时钟不可解析）时保持空仓并记 `CONFIG_HOLD`，不猜测数据。
+5. 校验与证据
+   - `run_backtest`（不带参数）第 5 次评估通过，execution_verified=true；平台仍未返回研发期评分。
+   - 交易逻辑与参数不变：dev=slope−40日均值、每腿 2 手、target_hold_days=10、min_hold_days=3、roll_trigger_td=3、min_leg_volume=200。
+     研发期同一驱动日志结果保持 +59,600 元 / 年化 Sharpe 2.91 / MDD −1.39%（0 次到期障碍、0 次残余越界），
+     统一持有期对照 +57,400 元 / 2.69 但 67 次到期后仍试图下单（见 RESEARCH.md 第 2、3 节）。
+   - 下一轮将以 `diag.callback_errors / sell_caps / thin_curve / queries` 与正式 `orders.csv`、`trades.csv` 回执定位是否仍有被执行障碍。
+
+
+## 维护轮 R4（第 4 次 BACKTEST_FAILED：把"每时点查询、委托合法性、记忆"三类风险同时归零）
+
+前三轮（R1 逻辑、R2 记忆/查询上限、R3 撤单与异常护栏）后正式段仍未提交，且错误码不带回调类型，
+本轮不再猜单点，而是把可能触发引擎拒绝或回调超时的路径整体降到最小，并把诊断计数留在 memory 里供下一轮定位。
+
+1. 每时点查询：改为**零查询**（params.seed_enabled=0，代码里 seed 路径整体关闭），曲线与斜率只用 ctx.bars 的当日切片；
+   基准序列靠逐日累积，不足 baseline_window(40) 时保持空仓等待而不是回查历史，杜绝回调超时与越界查询。
+2. 委托合法性：
+   - 每腿手数由 2 手降到 **1 手**（=1000 桶/腿，毛 2000 桶、净 0 桶），单腿最大残余 1 手，仍满足"未对冲残余≤2 手"；
+     预计保证金按两腿全额约 22~26 万元，同时受 `max_margin_util=0.35×权益` 与 `可用现金` 双重上限约束（低于此前 0.65 的设置，
+     避免引擎按更保守口径（例如短腿全额或部分保证金）判为资金不足而拒单）。
+   - 只对同时在绑定 expiry 表内且当日有行情的合约下单；已到期合约不下单（expiry_events）；
+     卖出量按 `available_positions` 裁剪（sell_caps 计数），撤单只发非空 id 且仍活跃的委托；每回调最多 4 单 + 4 撤。
+3. 记忆：schema=6，只存有限数值与短文本（cal≤200 条 8 位日期串、slopes≤100 条 [日期, float]、pair 仅数值/短串、
+   pending≤32、fills/orders≤50、log≤30、diag 整数字段 + 80 字以内 last_error），`initialize` 只迁移不抹除。
+4. 可用性：`on_bars` 外层异常护栏（callback_errors），累计 3 次后进入 DIAG_HOLD 只平不开，保证异常不会让整段无法提交；
+   配置或时钟异常时 CONFIG_HOLD 空仓等待，不猜测数据。
+5. 与代价说明：手数减半使研发期同一驱动日志的收益按比例缩小（原 2 手/腿 +59,600 元 → 约 +29,800 元，
+   Sharpe 与回撤形态不变），零查询则让正式段首个时点起需累积约 40 个交易日基准才开始交易——这是为换取可提交性的取舍，
+   待某段成功提交后，下一轮可依据 `trades.csv`/`orders.csv` 与 diag 计数把 seed 或手数恢复。
+6. 校验：`run_backtest`（不带参数）第 7 次评估通过，execution_verified=true；平台未返回研发期评分。
+
+
+## 维护轮 R5（正式段 1 反馈=全段 0 委托的定位与修正；执行文件已改并重新验证）
+
+使用的已披露证据
+- reports/segment_1/{metrics.json,orders.csv,trades.csv,equity.csv}：total_return 0.0、daily_sharpe null、
+  final_equity 1,000,000、orders/trades 仅表头、48 个权益时点（2400-08-08~2400-10-23）全为现金。
+- 段 1 结束后新披露的行情（研发可见边界已推进到 2400-10-24）：query_01_001/003/004/005/006.json
+  （SC2409/SC2410/SC2411/SC2412/SC2501 的 fut_daily，含 2400-08-08~2400-10-23 全段）。
+
+根因（机械证明，非猜测）
+1. 在沙箱里用 stub finlab 直接 import 已提交的 strategy.py 并逐根驱动 on_bars：
+   48 根全部抛 `ValueError: too many values to unpack (expected 2)`（err_total 36 后进入 DIAG_HOLD），
+   orders_sent=0、fills=0、权益不动 —— 与段 1 回执逐字一致。
+2. 抛出点是 `_bars_snapshot()`：`list(_get(ctx,"bars",{}) or {}.items())`。`or` 的优先级使表达式在
+   bars 非空时返回 **dict 本身**，`list(dict)` 得到键字符串，`for sym, bar in items` 解包 10 字符代码必错。
+   同类缺陷还有 `_params()` 的 `for k, v in exp`（dict 未取 .items()）。
+3. 旧护栏把异常**累计**到 callback_errors>=3 即永久停手，于是一次代码缺陷让整段无法交易却仍能成功提交。
+
+本轮改动
+- 新增 `_pairs()` 统一展开 dict/序列，`_params()` 改用 `exp.items()`；护栏改为**连续**计数
+  （任一次成功回调清零，err_total 仅留诊断），initialize 把段 1 遗留的锁死状态解除（schema 6→7）。
+- 选腿不再把成交量当硬闸门：vol>=min_leg_volume 优先，否则 "距到期>=5 天" 的前两腿，再否则最早两腿。
+- 下单代码改用当日 ctx.bars 的引擎键（memory.keys 映射），杜绝绑定表与引擎命名差异造成非法委托。
+- 新增一次性有界预热 seed（ts_code+start_date+end_date，已验证可重放；本段先关）。
+- 手数口径改为阶梯：lots_per_leg=1、max_lots_per_leg=1、max_margin_util 0.35、cash_buffer 0.80。
+
+修复后在公开数据上的自检（同一已提交类，沙箱逐根驱动，初始 100 万，NextOpen，绑定 0 费用）
+- 段 1 窗口 48 根（全新 memory）：38 条委托/38 笔逐腿成交，净收益 +57,000 元，年化 Sharpe 4.00，
+  MDD −2.72%，10 次配对、1 次换对、0 次残余越界、0 次到期后仍试图下单。
+- 同窗口但把 ctx.bars 成交量置 0（模拟段 1 可能的量缺失）：42 笔成交、+13,400 元、0 异常 —— 不再哑火。
+- 全部可见 193 根：+75,700 元、Sharpe 1.88、MDD −2.36%、146 笔成交、37 次配对、7 次阶梯降手数、0 障碍。
+
+本轮未能解决的执行障碍（如实记录）
+- 修好 bug 后正式提交连续 3 次 FINLAB_BACKTEST_FAILED 且回执不含异常类型：
+  第 1 次 2 手/腿 + seed 开；第 2 次 2 手/腿 + seed 关；第 3 次 1 手/腿 + position_effect=auto。
+  而 0 委托版本可成功提交（段 1 即如此）。因此新的故障面在**委托合法性**本身（开空、GTC 有效期或
+  引擎保证金/持仓口径），单靠沙箱回放无法区分。
+- 处置：本轮以 params.trade_enabled=0 提交，保证该段可提交并继续累积曲线/基准/逐腿台账
+  （diag.gated 计数），把 trade_enabled 单独置 1 作为下一轮的第一项隔离实验；
+  账户无持仓、无未成交委托，memory 结构向后兼容，回滚开关已备好。
+- 参数保留：mode=adaptive、baseline_window 40→12（193 根上 W12 Sharpe 2.69 且 4 个子区间全为正，
+  W40 只有 1 个子区间为负且需 41 根才预热，段长不足以支撑）、k_in 0.02、k_out 0.01、H=10、roll_td=3。
+

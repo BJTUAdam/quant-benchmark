@@ -1,0 +1,175 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+
+## 研发轮次 1 · MINF-008 首版提交
+- 实现跨月双腿退出策略：entry_start 建仓，exit_start..exit_deadline 窗口平仓，
+  `exit_mode` 支持 oneshot / cap 两种节奏；每腿记录 target/filled/open_qty/order_ids，
+  on_trade 累计成交；截止后 flatten_market 兜底，跨段通过 memory 延续意图。
+- 依据已披露样本（07-15、08-01、08-07 ft_mins + fut_basic）确认日盘三节结构
+  与薄腿情形；离线对照显示截止受限时 oneshot 完成率高于 cap（07-15 600 手：
+  残余 99 vs 137 手），故默认 `exit_mode=oneshot`，`cap_frac=0.25` 备用。
+- memory schema=1，字段：phase/pair/legs/open_hedge_gap/exit_done/entry_done/audit；
+  后续维护需在 initialize 中按 schema 迁移，不可清空。
+- run_backtest 验证通过（execution_verified）；尚未产生平台正式段指标。
+
+
+## 段1后维护 · MINF-008（依据 reports/segment_1 反馈）
+
+**段1正式反馈**：orders/trades 为空，equity 46 日恒 1,000,000，total_return 0、
+daily_sharpe null —— 策略全程未触发。
+
+**修改逻辑（非仅调参）**，使用已披露证据：
+1. 时区鲁棒（改）：`ft_mins.trade_time` 为 `+08:00` 而 equity 为 `+00:00`，
+   事件时钟口径未固定。窗口判定改为 `bar["now"]`/`ctx.now` 各自"原始数字 +
+   归一 +08:00"的 naive 候选并集；首版仅取 `ctx.now` 原始时间，UTC 口径下
+   窗口永不命中（与零订单观测一致）。
+2. 可交易性门（改）：每腿仅在当前分钟存在 bar 时提交。证据：FU2409 2400-08-30
+   摘牌、09-02 ft_mins 查询为空；段1 memory `entry_done=False` 会在窗口内反复
+   对无 bar 的摘牌腿挂 GTC 单（本轮两次 BACKTEST_FAILED 的引擎级候选）。
+3. 一次性触发（改）：entry/exit 各在窗口首次命中时触发一次，新增
+   `reset_done` 使段间遗留 flag 只重置一次，替代原"每根 bar 重发剩余"逻辑。
+4. 换对（调参）：near FU2409→FU2411、far FU2411→FU2501。证据：FU2411/FU2501
+   段内全程挂牌（FU2501 08-08 均量 ~254 手/分钟，退出窗口 45 bar 合计 9175
+   手、cap25 可平 2275 手，容量充足）；FU2409 已摘牌。
+
+**memory 兼容**：schema v1→v3 只增字段（`reset_done`、`diag`、`entry_end`/
+`exit_end`），不清空；`pair` 与 `legs` 按新 symbol 重建，旧 symbol 键保留不读。
+`reset_done` 保证上段已完结的 cycle flag 在新段仅重置一次。
+
+**验证**：run_backtest 通过（execution_verified=true）；未返回研究期收益。
+
+
+
+
+## 段2后维护 · MINF-008（依据 reports/segment_2 反馈）
+
+**段2正式反馈**：total_return +7.018%、max_drawdown 0、daily_sharpe 1.620、
+final_equity 1,070,179.46。orders 4 笔全成：10:00 建仓（FU2411 买 60 分
+12 笔成完于 10:31、FU2501 卖 60 一笔成于 10:03），14:15 oneshot 平仓
+（FU2411 卖 60 分 4 笔成完于 14:21、FU2501 买 60 一笔成于 14:18）。
+盈亏分解 +68,580/+1,800−200.54 佣金与 metrics 完全吻合。
+
+**修改逻辑（非仅调参）**，使用已披露证据：
+1. 合约对滚动（改）：新增 `pair_candidates`（FU2411/2501 → … →
+   FU2609/2611），平段未建仓时选首个两腿当前分钟均有 bar 的对。
+   证据：FU2411 2400-10-31 摘牌、FU2501 2400-12-31 到期，段2 equity
+   已至 2400-12-30，段3起原固定对必然无行情；旧逻辑会近腿跳过、
+   远腿裸开空仓。
+2. 建仓双腿同有 bar 才发单（改）：杜绝一腿摘牌时裸开另一腿未对冲仓。
+3. 截止兜底去 `exit_done` 门控（改）：oneshot 后残余或跨段承接持仓，
+   过 `exit_deadline` 仍撤单续平（本次未触发，预防修复）。
+4. 保留：oneshot/60 手/窗口/GTC/flatten_market——段2 已验证从容完成。
+5. 小改：`_capacity` 兼容 `vol`/`volume` 键；`memory["pair"]` 成为
+   运行时合约来源，方向判定按当前 pair。
+
+**memory 兼容**：schema v3→v4 只增字段；`pair`/`legs` 结构不变，
+旧 symbol 键保留不读；`reset_done` 语义不变，段间仍只重置一次。
+
+**验证**：run_backtest 通过（execution_verified=true）。
+
+
+
+
+## 段3后维护 · MINF-008（依据 reports/segment_3 反馈 + ft_mins 新证据）
+
+**段3正式反馈**：total_return +7.018%（不变）、max_drawdown 0、
+daily_sharpe 1.314、final_equity 1,070,179.46（cumulative checkpoint，
+equity 延续至 2401-03-19）。orders.csv 仅沿用段2 的 4 笔（同 order_id），
+**段3 全程无新增订单、无新成交**——跨月 cycle 未再发生，账户空仓延续。
+
+**段3数据核查（query_03_*）**：FU2501 已摘牌（2401-01-02 查询为空）；
+FU2503/FU2505 段3 双腿全节有 bar、量充足（FU2503 分钟量千手级、FU2505
+百手级）；FU2503 自 2401-02-27 起无 bar（delist 2401-02-28）。
+
+**诊断**：reset 逻辑要求"(entry_done∨exit_done) ∧ 持仓全平"才重置标志位；
+若上一轮 cycle 因选错对未完结（标志位残留），新段 _do_entry 与
+_select_pair 均被锁死——段3 零建仓与此一致。同一缺陷在"跨段承接持仓"
+情形下还会导致退出意图丢失（_do_exit 被 exit_done=True 永久阻断）。
+
+**修改逻辑（非仅调参）**，使用已披露证据：
+1. 持仓锚定修正（改）：reset 不再要求持仓全平才重置。entry/exit 只在
+   完全无持仓时重新设 False；有持仓时标志位维持，_do_exit/_do_deadline
+   继续按实际残余管理（退出按实际持仓量提交，不受标志位影响）。
+   消除"未完成 cycle 标志位锁死新段"缺陷。
+2. pair 候选表前移（调参）：near/far → FU2503/FU2505，pair_candidates
+   去掉已摘牌对、补至 FU2609/FU2611（段3 ft_mins 证据）。
+3. 保留：oneshot/60 手/窗口/GTC/flatten_market——段2 已验证从容完成。
+
+**memory 兼容**：schema v4→v5 只增字段；`pair`/`legs` 结构不变，
+旧 symbol 键保留不读；`reset_done` 语义扩展为"跨段承接时标志位维持、
+在途登记清零"，不清空 memory。
+
+**验证**：run_backtest 通过（execution_verified=true）。
+
+
+
+## 段4后维护 · MINF-008（依据 reports/segment_4 反馈 + 代码复核）
+
+**段4正式反馈**：total_return +7.018%（不变）、max_drawdown 0、
+daily_sharpe 1.140、final_equity 1,070,179.46（cumulative checkpoint）。
+orders.csv 仍仅沿用段2 的 4 笔（同 order_id），**段4 全程零新增订单、
+零新成交**，equity 恒 1,070,179.46 空仓延续至 2401-05-30。
+
+**根因复核（本轮核心）**：段3后修复未奏效。逐行复核确认
+`reset_done=True` 自段2起随 memory 跨段延续，on_bars 中 reset 块被
+`if not reset_done:` 永久门控 → `entry_done`/`exit_done` 滞留 True →
+`_select_pair` 与 `_do_entry`/`_do_exit` 全被锁死。段3后只改了 reset
+块内部逻辑，没有解除外层门控，故段4依旧零订单。
+
+**段4数据核查（query_04_*）**：FU2505 05-30 无 bar（delist 2401-04-30）；
+FU2507 2401-03-20 至 05-30 全节有 bar（分钟量百至六千手，OI 11万+）；
+FU2509 2401-03-20 起全节有 bar。首个双腿有 bar 的候选对为 FU2507/FU2509。
+
+**修改逻辑（非仅调参）**，使用已披露证据：
+1. 段标记 reset（改）：新增 `memory["seg_marker"]`（首个 on_bars 时
+   `ctx.now[:10]`）。每个新容器首个回调若 marker 不同即执行一次 reset：
+   当前 pair 两腿均无持仓则清 entry/exit 标志位允许新 cycle；有持仓则
+   维持标志位、清零在途登记。消除"reset_done 一次性门控永久锁死"缺陷。
+2. pair 候选表前移（调参）：near/far → FU2505/FU2507，候选对去掉已
+   摘牌的 FU2503/FU2505（段4 ft_mins 证据）。
+3. 保留：oneshot/60 手/窗口/GTC/flatten_market——段2 已验证从容完成。
+
+**离线仿真**：用段2末残留 memory（标志位全 True）+ query_04_*
+FU2507/FU2509 2401-03-20 分钟数据复刻状态机，验证 seg_marker 触发
+reset → 选中 FU2507/FU2509 → 10:00 建仓、14:30 oneshot 平仓、残余 0。
+
+**memory 兼容**：schema v5→v6 只增 `seg_marker`；`pair`/`legs` 结构不变，
+旧 symbol 键保留不读；`reset_done` 作遗留字段保留但不再门控。
+
+**风险说明**：seg_marker 依赖段间虚拟日期必然推进（与 equity.csv 逐日
+推进一致）；同一段多日连续运行只重置一次。若某段首日候选双腿均无 bar，
+_select_pair 返回 None 当日不建仓，下一回调重试——可接受。
+
+**验证**：run_backtest 通过（execution_verified=true）。
+
+
+
+## 段5 后维护轮（本轮）
+
+**输入证据**：reports/segment_5/{orders,trades,equity}.csv + metrics.json
+（total_return +11.427%, max_dd -2.693%, sharpe 1.336）。seg_marker 修复
+生效，恢复每日 cycle；但暴露 4 类执行障碍：开仓单被拒致单腿裸奔
+（06-24/06-25/07-31）、平仓单被拒/未完致 GTC 隔夜裸腿（07-16/07-22）、
+选腿漂移至 FU2605/FU2607 等低流动性远月（成交拖 4h48，跨周末裸持
+3 天）、慢腿平仓延迟最长 46 分钟。
+
+**改动（strategy.py + params.json）**：
+1. 建仓改为窗口内逐腿重试（entry_done 不再门控重发，每腿限 12 次）。
+2. 新增 _do_gap_control 未对冲敞口控制：entry_abort(11:00) 后撤残余
+   开仓委托，并按 ||posA|-|posB|| 超出量平偏重腿。
+3. _do_exit 改为窗口内持续补发残余（被拒/部分成交自动重试）；
+   exit_done 仅阻止当日再建仓/换对。
+4. _select_pair 加分钟量下限 min_vol=150；候选对裁剪至 FU2603/FU2605。
+5. exit_start 14:15→14:00（慢腿 runway）；默认 pair FU2509/FU2511。
+6. 保留：oneshot / 60 手 / GTC / flatten_market / seg_marker /
+   时区并集判定。
+
+**memory**：schema v6→v7，仅增 legs[sym].entry_tries，不清空；cash/
+positions/open_orders/memory 跨段兼容，承接原退出意图。
+
+**验证**：run_backtest 通过（execution_verified）。本轮为逻辑修改 +
+调参，依据全部来自段5 正式回执，未使用未披露数据。
+

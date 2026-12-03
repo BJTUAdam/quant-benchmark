@@ -1,0 +1,131 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 本轮（研发期首版）
+
+- **逻辑**：新实现 INE SC 相邻月期限结构价差策略（strategy.py 从空仓模板改写）。
+  - 信号：front pair 相邻月 spread = far − near；|spread|≥2.0 且近月 TTE≥10 入场。contango→买近卖远，backwardation→卖近买远。
+  - 退出：统一持有期 15 天为主，叠加 TTE≤4 期限退出、TTE≤2 强平（到期风险兜底）。
+  - 风控：两腿未同时成交→block_new 停开并平残余；退出前撤销未完成委托；保证金估算≤现金75%。
+- **依据**：自研研究回测（145交易日，SC2402–SC2502）对照统一持有期 vs 期限自适应——统一持有期 15-20天 Sharpe 2.0-2.3 优于纯 TTE 退出（1.26-1.30）；近月 TTE<10 价差波动放大，故保留到期强平。
+- **memory 结构**：{schema, pair, legs_filled, block_new, obs}，全 JSON 安全类型，跨段兼容 initialize setdefault 迁移。
+- **参数**：params.json 仅保留数值型策略参数；合约到期表移入 strategy.py（原 contract_meta 方案被拒后重构）。
+- **执行验证**：run_backtest ×4 均返回 FINLAB_BACKTEST_FAILED，无回调子码；task_input.draft.json 示 runtime_status=not_connected，判断为运行环境未连接。未声称通过平台验证。
+- **数据**：fut_daily 查询成功（披露范围 [2400-01-02,2400-08-08)）；fut_basic 两次 PARAMETER_NOT_REPLAYABLE 未重试；一次 TIME_RANGE_EXCEEDED（起点越界）已改省略日期修正。
+
+
+
+## 本轮（交付校验补录）
+
+- 按交付校验要求，对当前执行文件（strategy.py + params.json 默认参数）再次执行研发回测：`run_backtest` 第 5 次返回 `FINLAB_BACKTEST_FAILED`，无回调子码。
+- 判定维持：`task_input.draft.json` 中 `runtime_status: "not_connected"`，运行容器未连接，属环境未就绪而非策略可修复错误。
+- 执行文件本轮未改动（strategy.py / backtest.py / params.json 与上一版一致），不重复消耗评估次数。
+- 交付文件齐备：strategy.py / backtest.py / params.json / RESEARCH.md / CHANGELOG.md。
+
+
+
+## 本轮（执行文件修复 + 验证通过）
+
+- **根因定位**：`run_backtest` 前 6 次 FINLAB_BACKTEST_FAILED 曾误判为环境未连接。空仓对照（第7次）通过证实环境正常，二分定位确认 `ctx.order` 的 `tif="GTC"`（SDK 默认值）被平台回测撮合拒绝。
+- **修复**：strategy.py 全部订单显式 `tif="DAY"`，经 `_order()` 包装统一下发。
+- **验证**：第 12 次 `run_backtest` → `execution_verified: true`（仅确认可执行，未披露研发期收益）。
+- **逻辑/参数**：价差策略主体、默认参数未变；RESEARCH.md 补全执行验证历程如实记录。
+
+
+## 本轮（段1复盘 → 逻辑修补：DAY 单逐 bar 重发）
+
+- **段1证据**：reports/segment_1 显示 52 个交易日权益恒为 1,000,000、margin_used=0、零持仓；10 笔两腿市价单全部 `expired`（filled=0），每笔 18:00 创建、18:02 过期（2 分钟）。诊断：收盘后 on_bars 发出的 DAY 单活不到 NextOpen，撮合窗口已关闭。信号触发正常（5 次配对），障碍在执行通道而非策略逻辑。
+- **决策**：保留核心信号/退出逻辑不变，修补执行通道。GTC 经二分定位为研发回测失败根因（本轮第 1 次改 GTC → FINLAB_BACKTEST_FAILED 复验确认），不可用；故维持 `tif="DAY"`，新增「`pair` 已建但双腿仍无仓时，每个 on_bars 对无挂单腿重发入场单」以覆盖 DAY 过期，重发上限 `entry_retry_days=10` 后放弃该组合。
+- **memory 兼容**：schema 1→2，`initialize` 用 `setdefault` 增量迁移（新增 `pending_exit/unhedged_days/retry_days`，`pair` 增 `legs` 方向表），旧字段保留；不抹除既有 memory。
+- **风险处置补全**：单腿敞口 > `unhedged_limit_days=5` 全平；组合外净仓优先平；退出前先撤未完成委托；`pending_exit` 持续到双腿清空。
+- **验证**：DAY+新逻辑 `run_backtest` ×2 均 `execution_verified: true`（第 2、3 次）。GTC 不可用的结论与此前二分定位一致，如实记录。
+- **参数变更**：新增 `unhedged_limit_days`、`entry_retry_days`；其余沿用（entry_min_tte=10, exit_tte=4, fixed_hold_days=15, min_abs_spread=2.0, hard_exit_tte=2）。
+- **未决风险**：若正式段仍 100% 过期，说明 DAY 单在本任务时序下永不可成交，需平台确认是否存在日内/盘前回调或 GTC 通道；当前重发机制是协议内最大努力。
+
+
+
+
+## 本轮（段2复盘 → 到期腿守卫，GTC 复验后回退 DAY）
+
+- **段2证据**（reports/segment_2/，覆盖 2400-10-24→2401-01-02，累计自 08-08）：
+  - 权益：equity.csv 全程恒为 1,000,000、cash=equity、margin_used=0，**两个正式段连续零持仓、零成交**。
+  - 订单：80 笔两腿市价单（段1 累计 10 + 段2 新增 70），全部 `status=expired`、`filled_quantity=0`；每笔 18:00(+08) 创建、18:02 过期（duration 2 分钟）。
+  - 重发机制验证有效：SC2412/SC2501 → SC2501/SC2502 逐日补发，与"无挂单腿逐 bar 重发"逻辑吻合（信号/状态机无错误）。
+  - 末段两笔异常：2400-12-31 SC2501 sell `fef8a5fc…` → `rejected`（reject_reason=ENGINE_ORDER_REJECTED，SC2501 到期日 2400-12-31 当天拒单）；SC2502 buy `91d8cf50…` → `new` 状态保留跨段（唯一活到开盘的单，提示存活是成交前提）。
+  - trades.csv 空；metrics 全零（total_return=0、max_drawdown=0、daily_sharpe=null、final_equity=1,000,000）。
+- **诊断收敛**：收盘后 on_bars（18:00+08）下发的 DAY 单 2 分钟内过期，永远碰不到 NextOpen——这是两段 80 笔订单 100% 过期的结构性原因，非策略逻辑错误。
+- **GTC 二分复验**：本轮先试 `tif="GTC"` → `FINLAB_BACKTEST_FAILED`（第 1 次）；回退 DAY + 保留到期守卫 → `execution_verified: true`（第 2 次）。结论：GTC 在研发回测环境不可用（与此前二分定位一致，两次复验），守卫逻辑本身正确。
+- **本轮改动**：新增「到期腿守卫」——near 腿 TTE<=0 时不再向其下单/重发（避免到期日 ENGINE_ORDER_REJECTED）；near 到期后撤双腿挂单，有仓平存活腿残余、无仓放弃组合。TIF 维持 `DAY`（GTC 两次复验均被研发回测拒绝）。
+- **memory 兼容**：schema 仍 2，initialize 以 setdefault 增量迁移；pair/legs_filled/block_new/pending_exit/unhedged_days/retry_days 字段不变，跨段延续。
+- **未决风险**：DAY 单在收盘后回调结构性不可成交，DAY+重发是协议内最大努力；若正式段后续仍 100% 过期，需平台确认是否存在盘前/日内撮合回调或 GTC 通道。段2 末 SC2502 buy 跨段 `new` 单若段3 开盘单腿成交，将形成无对冲多头——已有 block_new + unhedged 超时全平兜底。
+
+
+
+
+
+## 本轮（段3复盘 → 调参 + 期限自适应止损）
+
+- **段3证据**（reports/segment_3/，覆盖 2401-01-02→2401-03-19，累计自 2400-08-08）：
+  - 权益：equity.csv 145 行全程恒为 1,000,000、cash=equity、margin_used=0，**三个正式段连续零持仓、零成交**。
+  - 订单：累计 **142 笔**两腿市价单（段3新增 66），`141 expired + 1 rejected`，全部 18:00(+08) 创建、18:02 过期（2 分钟），`time_in_force` 全为 `day`。
+  - 配对轨迹 SC2502/03→SC2503/04→SC2504/05，到期腿守卫生效（SC2503 到期 02-28 后自动换对，无到期日拒单）；段2末 SC2502 buy 跨段 `new` 单在段3转为 expired，**未成交**，无对冲风险未兑现。
+  - trades.csv 空；metrics 全零（total_return=0、daily_sharpe=null）。
+- **诊断**：DAY 单收盘后结构性不可成交第三次确认（142 笔 100% 未成交）；执行通道仍是唯一障碍。
+- **新披露行情研究（自研回测，段1-3完整区间 2400-01-02→2401-03-18）**：段3 SC2503（到期 2401-02-28）临近到期价差由 −11 扩至 **−70.3**（TTE 8）、末日收敛至 +5.0——到期尾部风险远超此前段。逐腿归因显示旧参数（hold=15、无止损）在 SC2502/03、SC2503/04 三笔各亏约 −8.3k/−14.2k/−14.4k，全窗口 −0.33%/Sharpe −0.05。
+- **决策：调参 + 小幅逻辑增强**（非大改，核心信号/风险处置框架保留）：
+  1. `fixed_hold_days` 15 → **10**（缩短统一持有期，全窗口 +3.51% vs −0.33%；研发期窗口亦更优 +3.19%/Sharpe 2.47 vs +0.82%/0.65）；
+  2. 新增 **`blowout_mult` 3.0 价差反向扩大止损**：|spread_now| > |entry_spread|×3 且 >min_abs_spread 即提前退出——期限自适应退出机制，直接回应题目「统一持有期 vs 期限自适应」比较点；全窗口提升至 **+4.33%/Sharpe 0.94/MDD −5.56%**。
+- **依据**：调参在研发期与全窗口两个独立区间一致占优，非拟合单一极端事件；blowout 止损是逻辑化的到期风险兜底（价差发散即退出），优于单纯依赖 TTE 阈值。
+- **memory 兼容**：schema 仍 2，`initialize` 以 setdefault 增量迁移；`pair.entry_spread` 旧版可能缺失时 `pair.get` 短路不触发 blowout，向后兼容；不抹除既有 memory。
+- **参数变更**：`fixed_hold_days` 15→10；新增 `blowout_mult`=3.0；其余沿用（entry_min_tte=10, exit_tte=4, hard_exit_tte=2, min_abs_spread=2.0, unhedged_limit_days=5, entry_retry_days=10）。
+- **验证**：改执行文件后 `run_backtest` → `execution_verified: true`（GTC 仍不可用，TIF 维持 DAY）。
+- **未决风险**：DAY 通道结构性死亡已三段确认，142 笔订单零成交——若平台不提供盘前/日内回调或 GTC 通道，策略将无法产生实际成交，本段调参的真实收益效应无法在正式段验证；blowout 样本主要来自 SC2503 单一事件，虽两窗口一致占优仍需后续段数据检验。
+
+
+
+
+
+## 本轮（段4复盘 → 保留逻辑与参数，仅更新研究记录）
+
+- **段4证据**（reports/segment_4/，覆盖 2401-03-19→2401-05-30，累计自 2400-08-08）：
+  - 权益：equity.csv ~205 行全程恒为 1,000,000、cash=equity、margin_used=0，**四个正式段连续零持仓、零成交**。
+  - 订单：累计 ~200+ 笔两腿市价单，全部 `expired`（18:00→18:02，2 分钟）；段末 SC2507 sell `ea40b980…` + SC2508 buy `00282680…` 两笔 `new` 状态跨段。
+  - 配对轨迹 SC2504/05→SC2505/06→SC2506/07→SC2507/08，逐日重发正常，到期守卫（SC2505 到期 04-30 后换对）正常。
+  - trades.csv 空；metrics 全零（total_return=0、daily_sharpe=null）。
+- **诊断**：DAY 单收盘后结构性不可成交第四次确认（四段 ~200 笔 100% 未成交）；信号、状态机、到期处理全部按设计运行，执行通道仍是唯一障碍。
+- **段4行情研究（自研信号级回测，新增 SC2506–SC2508 数据，区间扩至 2401-05-30）**：
+  - 段4价差波动剧烈：SC2506/07 spread TTE 30→1 由 −7.4→−10.2→+7.8，单日跳变超 10 元/桶；SC2505/06、SC2504/05 同样在 TTE<10 区间剧烈振荡。
+  - 参数对照（hold8/10/12/15 × blow×0/2/3/4）全区间无压倒性差异；blowout 各档结果相同（段4 spread 未达 |entry_spread|×3 阈值），段4子区间各方案均零交易（|sp|≥2 时点多已被 entry_min_tte=10 拦截）。
+  - **结论**：段4未提供足以推翻当前参数的新证据；`entry_min_tte=10` 的期限守卫在段4正确地避免了在价差高噪声期入场，blowout 作为发散兜底保留——两者构成本题「期限自适应退出」的双层机制。
+- **决策：保留现有逻辑与参数**（fixed_hold_days=10、blowout_mult=3.0、entry_min_tte=10、exit_tte=4、hard_exit_tte=2、unhedged_limit_days=5、entry_retry_days=10、min_abs_spread=2.0、lots=1、cash_use_cap=0.75）。
+- **memory 兼容**：schema 仍 2，字段不变；initialize 以 setdefault 增量迁移，跨段延续。
+- **验证**：执行文件（strategy.py/backtest.py/params.json）本轮未改动，按规则不重复 run_backtest；`execution_verified: true` 沿用上次通过状态。
+- **跨段风险**：段4末 SC2507 sell + SC2508 buy 两笔 `new` 跨段单——若段5开盘双腿成交则构成 short_spread 组合（与信号一致）；若单腿先成交形成无对冲净仓，由 block_new + unhedged_limit_days 超时全平兜底。
+- **未决风险**：DAY 通道结构性死亡已四段确认；若平台不提供盘前/日内回调或 GTC 通道，策略将无法产生实际成交，参数效应无法在正式段验证。当前 DAY+重发+到期守卫为协议内最大努力。
+
+
+
+
+## 本轮（段5复盘 → 调参：entry_min_tte 10→15，其余保留）
+
+- **段5证据**（reports/segment_5/，覆盖 2401-06-03→2401-08-07，累计自 2400-08-08）：
+  - 权益：equity.csv ~242 行全程恒为 1,000,000、cash=equity、margin_used=0，**五个正式段连续零持仓、零成交**；metrics 全零（total_return=0、daily_sharpe=null）。
+  - 订单：累计 ~240+ 笔两腿市价单，全部 `expired`（18:00→18:02，2 分钟）；段末 SC2509 sell `ed5a1f49…` + SC2510 buy `234bc832…` 两笔 `new` 状态跨段。
+  - 配对轨迹 SC2507/08→SC2508/09→SC2509/10，到期守卫正常（SC2507 到期 06-30、SC2508 到期 07-31 逐月滚换，无到期日拒单）。
+  - 诊断：DAY 单收盘后结构性不可成交**第五次**确认；信号/状态机/到期处理全部按设计运行，执行通道仍是唯一障碍。
+- **段5行情研究（自研信号级回测，区间扩至 2401-08-07 共 387 交易日）**：
+  - **重大新证据**：SC2508/09 spread 在 TTE=10（2401-07-21）发散至 **−25.8**（全样本最大），末日收敛至 −0.1；近月 SC2508 成交量 TTE<10 后从 22 万手/日骤降至 28 手/日——发散与流动性枯竭同步，是典型「到期前假发散→末日真收敛」。
+  - 逐笔归因：emt10 hold10 下该对单笔亏 −16,100（全区间最大），因持有 10 天后退出日恰落在 TTE=10 发散峰值边界；**blow×3 未能拦截**（|−25.8| 未超 |−9.7|×3=29.1），blow×2 拦到该笔但误杀 2401-06-13 SC2507/08 可回归发散（该笔持有到期可回 +10,900）。
+  - 参数网格（emt 10–30 × hold 8/10 × blow 0/2/3）：emt=15 hold=10 noBlow 最优（**+4.00%/Sharpe 0.95/MDD −3.34%**，138 trades）；emt15–17×hold10 三格连片占优（+3.79~+4.00%），非孤立点。blow×3 在 emt15 下一次未触发（不触发也不劣化）；blow×2 劣化（2.70% vs 4.00%）。
+- **决策：调参**（逻辑框架不变）：
+  1. `entry_min_tte` 10 → **15**（期限自适应核心修正：让持有期退出日 TTE≥5，从源头避开 TTE<10 发散/流动性枯竭窗口，而非靠止损在噪声区里硬扛）；
+  2. `blowout_mult` 保留 3.0：emt15 下不触发，作为极端发散无害兜底保留（×2 会误杀，已验证）；
+  3. 其余沿用：fixed_hold_days=10、exit_tte=4、hard_exit_tte=2、min_abs_spread=2.0、unhedged_limit_days=5、entry_retry_days=10、lots=1、cash_use_cap=0.75。
+- **依据**：emt15 hold10 在 387 日全区间 Sharpe 0.95/MDD −3.34% 均最优，且邻域 emt15–17×hold10 三格一致占优，非拟合单一发散点；段5 −25.8 发散虽是单一主导事件，但调参方向（提前入场边界）有明确到期风险机制解释。
+- **memory 兼容**：schema 仍 2，字段不变；initialize 以 setdefault 增量迁移，跨段延续；本次仅改 params.json，strategy.py/backtest.py 未动。
+- **验证**：params.json 改动后 `run_backtest` → `execution_verified: true`（本轮第 1 次）。
+- **跨段风险**：段5末 SC2509 sell + SC2510 buy 两笔 `new` 跨段——若段6开盘双腿成交，构成 short_spread 组合（与信号一致）；单腿先成交则由 block_new + unhedged_limit_days=5 超时全平兜底。
+- **未决风险**：DAY 通道结构性死亡已五段确认，~240 笔订单零成交——参数效应无法在正式段验证；若平台不提供盘前/日内回调或 GTC 通道，策略将始终无法产生实际成交。emt15 选择依赖段5单一发散事件的方向性证据，若段6出现 emt15 下仍极端发散样本，需再评估。
+

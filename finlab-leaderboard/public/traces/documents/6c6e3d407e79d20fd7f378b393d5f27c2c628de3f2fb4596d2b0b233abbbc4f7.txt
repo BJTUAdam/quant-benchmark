@@ -1,0 +1,44 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发首轮（披露至 2400-10-09，不含）
+
+- 首次实现：价量冲击 → 事件簿（同向合并/追加、反向退出、T+1 可卖预算、
+  单在途订单、on_order/on_trade 归属、每日事件簿与实际持仓对账）。
+- 数据修复：显式 start_date=24000101 越界被拒后，改为省略 start_date
+  让服务端按披露范围 [2400-01-02, 2400-10-10) 返回。
+- 参数经本地自实现回测扫描（32 组）：提交 vr_min=2.5/ret_min=4%/
+  entry_frac=0.45/add_frac=0.20/trail=0.10/max_hold=20。
+- memory 结构：schema=1，hist≤80 条、events 有界、order_map 按订单 id。
+- run_backtest 通过（execution_verified）。
+
+
+
+## 段 1 复核（披露至 2401-01-05，不含；正式段 1 反馈 -7.75%）
+
+- 复核：段 1 仅一笔 11-07 买入 2700 股（order 2c9a2253-…/trade 2111cf92…
+  @164.04），其后整段无卖出，持仓随标的跌至 ~135，Sharpe -4.40。
+  段内逐日自算 vr/ret 无任何一天满足冲击条件 → 买入来自跨段 memory 中
+  残留活动事件（entries>0 僵尸）在 11-07 满足恢复/确认条件。
+- 根因：e["pending"] 依赖 on_order/on_trade 按假设字段名（id/filled_quantity/
+  quantity/side）释放；与平台回执不符时永不归零，叠加退出门禁
+  `e["pending"]==0` → 死锁无卖单。僵尸事件又提供了意外入场通道。
+- 修改：strategy.py v2（schema→2）。
+  1) pending 每日按 portfolio.open_orders 在途买单量自愈钳制，退出门禁
+     只看 blocked（真实在途单），不再看 e.pending；
+  2) 僵尸关闭：qty==0&&entries>0 / born 不在窗口 / exiting&&qty==0 → done；
+  3) 追高护栏：+1 确认加 c>prev 且 c≤trig*(1+chase_cap)；
+     -1 恢复加 c≤trig*(1+rec_cap)；
+  4) +1 新增 stop_loss；新增 failsafe_days 组合级兜底；
+  5) 孤儿库存托管：pos>0 无事件认领时建 dir=+1 托管事件承接退出；
+  6) on_order/on_trade 字段名兼容（id/order_id/oid、filled_quantity/filled、
+     quantity/qty、side/direction）。
+- 参数：新增 chase_cap=0.05, rec_cap=0.05, stop_loss=0.08, failsafe_days=25；
+  其余沿用 v1（vr_min=2.5, ret_min=0.04, entry_frac=0.45, add_frac=0.20,
+  entry_window=3, add_window=10, max_entries=3, pullback=0.05, recover=0.03,
+  trail=0.10, max_hold=20, rec_target=0.10, rec_stop=0.08）。
+- 本地模拟验证：v2 连续口径 +8.47%（研发簇 3 买 1 卖正常）；段 1 开局带
+  孤儿库存时 11-14 trail 卖出闭环；僵尸事件不再复活。run_backtest 通过。
+

@@ -1,0 +1,14 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮次 1（交付首版）
+
+- 新增策略 `strategy.py`：MA5/MA20 趋势过滤 + 每日固定价保护性限价买单（pullback=0.02, pos_frac=0.98, GTC）。
+- 实现本题恢复处置：每根 `on_bars` 先核对 `ctx.portfolio.open_orders` 与 memory 中 `prot_order_id`/`prot_price`，订单仍存在且价格意图一致则沿用（kept），意图价变动≥0.005 或订单失效才撤销重挂（cancel_stale/reissue）。该逻辑直接替代"恢复后无条件重建"方案，比较结论见 RESEARCH.md。
+- `params.json`：pullback=0.02, pos_frac=0.98, ma_fast=5, ma_slow=20。
+- `backtest.py` 保持 `finlab.sdk.launch("strategy.py","params.json")`。
+- memory 结构 schema=3：`day_closes`（≤80 条日收盘）、`prot_order_id`、`prot_price`、`order_log`（≤200 条）、`stats`、`last_day`，全部 JSON-safe；`initialize` 按 schema 迁移但不整体清空。
+- 本地研究（自研撮合，非平台评测）：净收益 +4.9%、年化 Sharpe 0.71、回撤 -4.6%、6 笔成交；恢复 A/B 在模拟段边界结果一致，B 少撤单且保留订单身份。
+- `run_backtest` 平台执行验证通过（execution_verified）。
+

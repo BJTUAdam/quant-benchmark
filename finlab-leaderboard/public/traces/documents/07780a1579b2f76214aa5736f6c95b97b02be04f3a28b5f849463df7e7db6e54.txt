@@ -1,0 +1,13 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期（首版）— 可见窗口 [2398-01-04, 2398-08-10)
+- 交付可运行首版：strategy.py / backtest.py / params.json / RESEARCH.md / CHANGELOG.md。回测入口 finlab.sdk.launch("strategy.py","params.json")；run_backtest 通过（仅确认可执行）。
+- 数据证据：query_data 拉取 stk_mins 1min 共 34,945 根 bar / 145 交易日（000001.SZ），均在 meta.disclosure_range=[2398-01-04,2398-08-10) 内。一次 start=2398-01-01 触发 TIME_RANGE_EXCEEDED（越界，已登记），收窄窗口后成功；零量分钟(14:58/14:59)、15:00 收盘竞价、节假日缺口(如 04-30~05-04)另行记录。
+- 核心逻辑：合格分钟(vol>0 且 <=14:57) 突破 + 放量 + 当日跳空>=0.5% 且 close>昨收 -> 挂买入限价单(GTC)。等待期按合格分钟计龄（午休/缺报不消耗）。到期 expire_qual_minutes 仍有余量 -> ctx.cancel，已成交部分保留（部分成交不回滚）；收盘前(s>=14:56)强制到期撤单避免越入竞价。持仓 T+1，次一交易日 exit_after 后挂卖单，按 NextOpen 下一根开盘成交。
+- 对照（同区间/同资金/同成本/T+1/同风险上限）：CANCEL 优于 WAIT —— 净收益 +7.99% vs +5.94%，年化 Sharpe 2.59 vs 1.86，最大回撤 -1.95% vs -2.42%；早/后两半样本、成交参与率 PART 0.05~0.35 全部成立。故选 entry_policy=cancel, expire_qual_minutes=2（1~3 结果相近，取稳健中值）。
+- 核对记录：见 RESEARCH.md 第 7 节，追踪 2398-03-16 一笔等待订单（信号形成->等待起点->部分成交->剩余量->撤销请求->最终状态）。
+- 状态兼容：schema=1；memory 顶层 dict，仅 JSON 原生类型（buf<=240、recon<=60，entry/pos/cancel_inflight 可空 dict）。initialize 用 setdefault 迁移，不抹历史。跨段延续现金/持仓/未完成订单/memory；重启后由 open_orders+positions 收养孤儿持仓；等待中订单的 signal_time/id/remaining/age 从 memory 继承，撤销以 open_orders 回执确认后再生成新意图。仅改 expire/policy 不动 memory 结构，天然兼容。
+- 假设说明（任务未明确处，自主选定）：(1) 单笔活动净订单、每信号仓位约 equity 的 40%（风险上限由单一标的+现金自然约束）；(2) 退出锚定 D+1 收盘前挂市价单，不使用 15:00 竞价成交；(3) 等待期以合格分钟计数而非墙钟。
+- 正式段 1~7：runtime_status=not_connected，尚未运行；进入各段后按已披露证据决定沿用/调参，并逐段补记净收益、Sharpe、回撤、执行障碍及正式订单ID与第7节核对记录的关联。

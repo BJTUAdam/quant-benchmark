@@ -1,0 +1,15 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版（MINF-005）
+
+- 新建策略：FU 近月量降盘中提前移仓，持近月多头测试仓 position_lots=10。
+- 触发：盘中近月/(近月+次月)累计量占比 <0.60 且活跃分钟≥30 → liquidity_trigger；距到期 ≤10 日 calendar_buffer、≤5 日 force_exit。
+- 移仓执行：先平旧后开新，避免双腿在途叠加。
+- memory schema=1：cum_vol/last_day/active_minutes/current/roll_state/log；每段 initialize 用 setdefault 兼容延续。
+- 证据：已披露 FU2409→2411 日占比 7 月 0.85+ 单调降至 8-07 0.54；盘中 30 分钟后已明显低于均值。
+- 接口确认：仅 ft_mins 1min 与 fut_basic 授权；30min 报 PARAMETER_NOT_FROZEN。
+- 决策：采用 liquidity_trigger 为当段策略，calendar 为对照基线（研发期逻辑内已记录两套触发条件）。
+

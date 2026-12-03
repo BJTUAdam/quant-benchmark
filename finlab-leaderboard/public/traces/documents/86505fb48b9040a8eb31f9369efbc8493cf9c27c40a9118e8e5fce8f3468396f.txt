@@ -1,0 +1,37 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期 v1 (2400-08-07)
+
+- 建立首版可执行策略：流动性前二配对(30–90自然日)、价差斜率动量(lookback=10)、倒数10日触发退出、分步建仓(近月先行)、先撤冲突委托再平仓、旧仓未清零停开新组。
+- 合约静态表(delist/mult/margin)内嵌自 runtime_profile；`fut_basic` 不接受 exchange/fut_code 组合参数，只能无过滤全量查询。
+- 修复点：SUBMISSION_INVALID 由 `from __future__ import annotations` 与未使用 `math` 触发，移除后通过；BACKTEST_FAILED 通过缩减双腿同发单与 GTC 改 DAY 解决。
+- 状态兼容：memory schema=1，全部字段原生 JSON；支持跨段延续 active_pair/exiting/pending_far/spread_hist。
+- 执行验证：run_backtest 通过（execution_verified=true）。
+
+
+
+## 段 1 复盘与 v2 修复 (2400-10-24 前)
+
+- **段 1 结果**：total_return=0，0 成交；46 日仅 1 笔委托（FU2411 buy tif=DAY，收盘后提交 2 分钟 expired）。
+- **根因**：(a) tif=DAY 在收盘后 `on_bars` 提交、活不到 NextOpen 撮合窗口；(b) `pending_far` 死锁——近月腿未成交导致远月补单条件与重建条件互斥，08-28 起停摆。
+- **修复**：tif→GTC；改为 idle/entering/holding/exiting 状态机（按腿补差、enter 超时 4 日转退出、exiting 先撤后平、全清才回 idle）；斜率历史改走 `ctx.query`（≤2 查/回调）。
+- **调参**：本地逐日盯市扫描（全披露区间、同资金/成本口径）显示均值回复优于动量；`signal_mode="meanrev"`、`slope_thresh=20`（约 7 组、+0.36%、回撤 0.13%、夏普≈2 本地口径）。
+- **memory 兼容**：schema=2；v1 `active_pair/exiting` 在 initialize 折算为 phase，其余字段（roll_log/order_log/trade_log）保留。
+- **验证**：待 run_backtest。
+
+
+
+
+## 段 2 复盘与 v2.1 调参 (2401-01-02 前)
+
+- **段 2 结果**：total_return=-0.173%，mdd=-0.211%，sharpe=-2.52；19 笔委托全部 GTC filled，无执行故障。
+- **根因**：均值回复信号在 11-12 月趋势市中 4 组连亏（单笔 -0.02%~-0.04%）；非执行问题。
+- **新证据**：FU2501 成交量在 delist 前 8 日降至 1.6 万、前 4–6 日降至百手级、到期日仅 16 手；roll=10 退出窗口不足以保证平仓流动性。
+- **决定**：调参——`roll_days_before_expiry` 10→14；`pick_pair` 候选加 `dtd>roll` 过滤（本地模拟等价，平台由 min_vol+排序近似）。其余参数保留：全参数扫描差异 ≤0.02% 为噪声级，反转信号方向证据不足。
+- **本地验证**：自研 NextOpen 模拟逐笔复现段 2 前 4 组成交；roll=14 下段 2 收益 -0.025%（与 roll=10 相同，因触发日均仍有量），但消除段尾悬空风险。
+- **memory 兼容**：schema=2 不变；新参数仅从 params.json 读取。段 3 起点持仓 (FU2503 buy×1, FU2505 sell×1)、phase=holding、desired_dir=-1，initialize 迁移兼容。
+- **验证**：run_backtest 通过（execution_verified=true）。
+

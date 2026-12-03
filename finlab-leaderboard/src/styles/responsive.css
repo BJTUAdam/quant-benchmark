@@ -1,0 +1,85 @@
+/* Final responsive values, grouped by breakpoint rather than historical overrides. */
+@media(max-width:980px) {
+  .links a { display:block; padding:7px 9px; font-size:.8rem; }
+  .hero { gap:32px; }
+  .model-chart--hero { padding:22px 18px 18px; min-height:400px; }
+  .column-plot { height:205px; }
+  .catalog-item { gap:12px; padding:20px 16px; }
+}
+@media(max-width:900px) {
+  .fb-stats { gap:24px; }
+  .fb-stats b { font-size:2.25rem; }
+  .question-scroll-hint { display:block; color:var(--soft); font-size:14px; margin:0 0 10px; }
+}
+@media(max-width:760px) {
+  .hero { grid-template-columns:1fr; padding-top:96px; padding-bottom:0; gap:26px; }
+  .hero h1 { font-size:clamp(2.2rem,7.6vw,3.4rem); max-width:600px; }
+  .model-chart--hero { min-height:350px; }
+  .column-plot { height:175px; }
+  .question-catalog { grid-template-columns:1fr; }
+  .catalog-item:nth-child(odd) { border-right:0; }
+  .catalog-item:nth-last-child(2) { border-bottom:1px solid var(--line); }
+}
+@media(max-width:640px) {
+  .wrap { padding-left:16px; padding-right:16px; }
+  .nav { gap:12px; height:64px; }
+  .brand { font-size:1.1rem; gap:6px; }
+  .brand svg { width:20px; }
+  .links a { font-size:.74rem; padding:6px 7px; }
+  .links .nav-full { display:none; }
+  .nav-compact { display:inline; }
+  .links a { font-size:14px; padding:6px; }
+  .hero { padding-top:92px; }
+  .hero h1 { font-size:clamp(2.05rem,8.5vw,2.5rem); }
+  .overview-head { gap:14px; }
+  .overview-actions { width:100%; justify-content:space-between; gap:8px; }
+  .overview-view-switch button { padding:6px 8px; }
+  .overall-ranking-table th,.overall-ranking-table td { padding:13px 8px; }
+  .overall-ranking-table thead th:first-child { width:44px; }
+  .overall-ranking-table .overall-score-column { width:92px; }
+  .overall-ranking-table.is-expanded .overall-score-column { width:140px; }
+  .overall-ranking-table thead th { font-size:14px; }
+  .overall-ranking-table tbody th { font-size:14px; }
+  .overall-position { width:24px; font-size:13px; }
+  .overall-model { gap:8px; line-height:1.5; }
+  .overall-model .fb-logo { width:22px; height:22px; }
+  .overall-score { font-size:16px; }
+  .model-chart { padding:18px 14px; }
+  .model-chart--hero { min-height:330px; padding:22px 20px 18px; border-radius:20px; }
+  .column-plot { height:165px; margin-top:26px; }
+  .column-bars,.column-labels { gap:12px; }
+  .column-bar { max-width:58px; border-radius:8px 8px 2px 2px; }
+  .fb-sec { padding-top:44px; }
+  .fb-sec h2 { font-size:1.5rem; }
+  .sec-head { row-gap:16px; margin-bottom:18px; }
+  .fin-ranking .fb-row { min-height:62px; height:auto; grid-template-columns:22px minmax(0,1.4fr) minmax(36px,1fr) 42px; gap:7px; padding:9px 7px; }
+  .fin-ranking .fb-name { font-size:14px; gap:6px; }
+  .fb-name>span:last-child { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
+  .fin-ranking .fb-logo { width:20px; height:20px; }
+  .fin-ranking .fb-val { font-size:16px; }
+  .fin-ranking .fb-pos { width:22px; height:25px; }
+  .fb-track { height:10px; }
+  .catalog-item { grid-template-columns:38px minmax(0,1fr); gap:12px; padding:19px 14px; min-height:110px; }
+  .catalog-pagination { gap:12px; margin-top:16px; }
+  .catalog-page-nav { width:100%; justify-content:center; }
+  .question-meta { gap:10px; }
+  .question-meta .btn { font-size:.7rem; padding:6px 9px; }
+  .question-detail { padding:22px 18px; margin:22px 0; }
+  .question-detail h3 { font-size:1.15rem; }
+  .question-scores-table { min-width:970px; }
+  .question-scores-table th:first-child { width:175px; }
+  .question-scores-table thead th { padding:15px 14px; }
+  .question-scores-table tbody th,.question-scores-table td { padding:21px 14px; font-size:14px; }
+  .question-model { gap:7px; }
+  .question-model>span { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
+  .question-model .fb-logo { width:20px; height:20px; }
+  .footer { margin-top:48px; gap:16px; }
+  .footer>span { font-size:.75rem; }
+}
+@media(max-width:380px) {
+  .ctas .btn { padding:10px 15px; font-size:.82rem; }
+}
+@media(prefers-reduced-motion:reduce) {
+  html { scroll-behavior:auto; }
+  *,*::before,*::after { transition:none!important; animation:none!important; }
+}

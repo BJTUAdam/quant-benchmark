@@ -1,0 +1,109 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发首版（stage 0，可见至 2400-08-07）
+
+- 新建可执行策略：FU2411.SHF / LU2411.INE 价差 z 分数组合（entry 1.2 / exit 0.4 / stop 3.0，lookback 20，1 手/组）。
+- 核心交付——单腿缺失暂停逻辑：腿状态 VOLUME/ZERO_VOL/MISSING（缺行用 fut_daily 当日复核区分 MISSING 与 ZERO_VOL）；资格 CONFIRMED/ZERO_VOLUME/UNKNOWN；非 CONFIRMED 预先暂停新增，confidence 模式连续 2 个 CONFIRMED 日恢复（wait 模式参数可切换，本地对照两方案交易序列一致）。
+- 分腿成交处置：登记 unhedged_since/残余手数（≤1 手），暂停新增 3 日后撤单并平回残余；pending 5 日零成交撤单。
+- 换月：距 FU 到期 ≤7 日标记，双腿平后移至下一月代码，重置 leg/spread 历史。
+- 资金闸门：预估两腿保证金占用 ≤ cash×0.5 才提交。
+- memory（schema 1，JSON 安全）：fu/lu 合约、leg_last、eligibility、conf_streak/wait_left、direction、pending、unhedged_since、spread_hist、paused_days、rolling/note；initialize 仅 setdefault，兼容后续段承接。
+- 数据事实：fut_basic 查询报 PARAMETER_NOT_REPLAYABLE 弃用；start_date 早于披露起点触发 TIME_RANGE_EXCEEDED，已改只传 end_date。
+- 本地仿真：145 日暂停 35 日（全部 LU MISSING→UNKNOWN 预先暂停）、3 笔交易、净 −0.23%；样本内无 ZERO_VOL/分腿成交实例。
+- run_backtest：通过（execution_verified）。
+
+
+
+## 段1 复核与调参（stage 1 末，可见至 2400-10-23）
+
+- 段1 正式结果：return −0.375%、MaxDD −0.49%、Sharpe −3.33、final 996,247.73；4 组开平+期末 1 组 dir=−1 持仓延续。
+- 证据核对：段1 两腿 48 日全部 VOLUME，MISSING/ZERO_VOL=0，暂停逻辑未触发；组合两腿同bar同价撮合，无新开仓单腿事件；09-30 委托的平仓组 FU 10-08/LU 10-09 先后成交（分腿平仓，非开仓敞口）。
+- 决策：**调参不改逻辑**。entry_z 1.2→2.0、lookback 20→30；本地全样本对照该组合最优（−0.15%/−0.35%/−0.52 vs 原 −0.72%/−0.76%/−2.44，同范围同资金同成本假设），段1 窗口亦优于原参数。理由是价差趋势漂移下过滤弱极值、稳健化 z 估计；价差均值回归仍弱，预期仅减亏。
+- 未变：暂停/资格判定、confidence 恢复（conf_days=2）、分腿成交 unhedged 处置（wait 3 日）、pending_ttl=5、换月 roll_days=7、资金闸门 0.5、combo_qty=1。
+- memory：schema 1 不变，initialize 仅 setdefault，承接段1 末 fu/lu=FU2411/LU2411、direction=−1、spread_hist、leg_last、eligibility 等状态；持仓与未完成订单由平台延续，不在 memory 中重建。
+- 数据：补拉 fut_daily FU2411/LU2411 至 2400-10-23（data/query_01_001/002.json）；无越界、无权限缺口。
+- 下一步风险：FU2411/LU2411 到期 2400-10-31，段2 初 roll 标记将触发，平仓后切换 FU2412/LU2412（合约表已含）。
+
+
+
+
+## 段2 复核与逻辑修改（stage 2 末，可见至 2401-01-01）
+
+- 段2 正式结果（累计口径）：return +0.126%、MaxDD −0.79%、Sharpe +0.30、final 1,001,257.53。
+- 证据核对：
+  - **分腿成交首例**：10-24 委托平 LU2411 多+FU2411 空；LU `8a0e4efb` 10-25 @4200 成交，FU `36687686` 挂单 4 天（10-25 极端行情、10-28 一字/9手）撤单；残余 FU 空 1 手满 3 日后重报 `554b341b` 于 10-29 @3290 成交，处置路径按设计工作。
+  - **THIN 证据系统化**：到期前 3–5 日单腿量塌缩在全部三个已到期合约复现（2411:10-28 FU9/LU20；2412:11-26/27 FU12/11 LU134/97；2501:12-26/27/31 FU354/73/16 LU25/4/2，LU2501 自 12-16 起即 <500）。10-28 撤单证实薄腿≈撮合失败，原逻辑仍当 CONFIRMED 会发新单挂腿。
+  - 11 月 2412 对全月 z∈(−2,2) 无信号（LU2412 ≥385 正常薄月，非暂停故障）；2502 对段3 初流动性健康（FU≥1400、LU≥4500）。
+- 决策：**改逻辑**（第二类暂停情形）+ 调参：
+  - `_bar_state` 新增 `THIN`（0<vol<min_leg_vol）→ 资格 `UNKNOWN`，预先暂停且不计入 spread 采样；min_leg_vol=50（THIN 日 ≤31，正常薄月 ≥157，不误伤）。
+  - roll_days 7→10，平仓指令避开到期塌缩窗口；残余处置豁免资格门限不变。
+  - params 补登 FU/LU 2502、2503 合约元数据（段3 切换目标）。
+- 未变：confidence 恢复（conf_days=2，wait 模式可切换）、unhedged_wait_days=3+重报、pending_ttl=5、entry/exit/stop=2.0/0.4/3.0、lookback=30、max_cash_frac=0.5、combo_qty=1。
+- memory：schema 1 不变，`initialize` 仅 `setdefault`，承接段2 末 fu/lu=FU2501/LU2501、direction=0、flat；`eligibility`/`leg_last`/`conf_streak` 兼容新枚举。
+- 数据：补拉 fut_daily FU/LU 2411 到期段、2412 全月、2501 全月、2502 11–12 月（`data/query_02_001–008.json`）；无越界、无权限缺口。
+- run_backtest：通过（execution_verified）。
+- 下一步风险：2501 对 2401-01-27 到期，段3 初 rolling 标记即触发，flat 后切换 FU2502/LU2502；2502 到期（2401-01-27）在段3 内，将再次走移仓路径。
+
+
+
+
+## 段3 复核与沿用决定（stage 3 末，可见至 2401-03-18）
+
+- 段3 正式结果（累计口径）：return −0.167%、MaxDD −0.79%、Sharpe −0.31、final 998,334.08；8 笔委托全成、无撤单无拒单。
+- 证据核对：
+  - **预先暂停新例**：段初承接口径 fu/lu 为已到期的 FU2501/LU2501，01-02–01-16 全部 MISSING→UNKNOWN，暂停 12 个交易日；01-17 rolling 强切 2503 恢复。
+  - **到期塌缩窗口风险量化**：FU2503 量到期前 6 日断崖（02-21 的 53,146→02-24 的 1,756→02-26 的 73），LU2503 同期 982→3 且 02-27 起缺行。01-24 开仓组合因 z 不回 exit 带持有至 rolling 标记（02-18），02-19 在 FU 仍 96,760 手时平仓成交（`db9fd734`/`6810839e`）——若信号晚 3 日将重演段2 挂腿且发生在持仓暴露状态。rolling→主动平仓路径被验证有效。
+  - 2502 对 01-21 起 FU 量塌（38/8/4/15）+ 01-24 后 LU 缺行，THIN 门限正确屏蔽该对全程未交易。
+- 决策：**沿用逻辑不改参数**。理由：① `direction!=0` 分支已有 `exit_sig or rolling` 主动平仓，即 02-19 实际路径；② roll_days 再加大不改变结果（02-05 后无新信号）；③ entry_z 上调会删掉段3 全部交易与段2 盈利单，本地对照净亏扩大；④ LU 侧放宽 min_leg_vol 会误放 2502 对 THIN 日。本轮仅修订 docstring/注释，明确"持仓+rolling→下一 CONFIRMED 日主动平仓"语义，代码行为不变。
+- 数据：补拉 fut_daily FU/LU 2501、2502、2503 段3 窗口（`data/query_03_001–006.json`）；无越界、无权限缺口。
+- memory：schema 1 不变，`initialize` 仅 `setdefault`，承接段3 末 fu/lu=FU2503/LU2503、direction=0、flat、无未完成委托。
+- run_backtest：通过（execution_verified）。
+- 下一步风险：段4 初 rolling 立即触发并切换 FU2504/LU2504（到期 2401-03-31）；FU2504 若上市晚/缺行，将走 backfill+资格判定路径，可能再出现段初暂停窗口——属设计内行为。
+
+
+
+
+
+## 段4 复核与逻辑修复（stage 4 末，可见至 2401-06-02）
+
+- 段4 正式结果（累计口径）：return −0.177%、MaxDD −0.79%、Sharpe −0.281、final 998,230.25。
+- 证据核对：
+  - **唯一交易**：03-21 委托 dir=+1 组合，03-24 双腿成交（LU `2acded71` 卖 @3640、FU `c813c9ab` 买 @3120），03-24 平仓委托 03-25 成交（FU `2faea8ba` @3100、LU `000ed02c` @3630），组合净亏 ≈ −100 元+费。
+  - **到期塌缩再复现**：FU2504 vol 1118→20→4→17→1（03-31 到期），LU2504 458→182→15→缺行；03-25 平仓恰在塌缩窗口前 1 日离场。
+  - **根因缺陷**：`params.contracts` 未登记 2504+ 到期日 → `exp_s=None` → rolling 永不触发 → 组合卡死 FU2504/LU2504，04-01–05-30 共 45 日 UNKNOWN 零交易。同期 2505/2506/2507 对流动性健康（FU2507 峰值 105 万手），机会浪费。
+- 决策：**修改逻辑（最小补丁）+ params 补全**：
+  - 新增 `_infer_expiry()`：符号 YYMM → 虚拟年 2400+yy−24、月 mm−1 最后日历日；对全部 70 个绑定合约核验，与 runtime_profile.expiry_date 漂移 ≤4 天且总偏早/贴边，roll_days=10 余量足够。
+  - `_expiry()` 查 params.contracts 优先、推断兜底；contracts 表补登 2504–2508（含 FU2506 margin=0.15）。
+  - 本地对照（同范围同资金同成本假设）：基线 45 日 UNKNOWN/0 交易 vs 修复后 49 日全 CONFIRMED/4 次开平信号、正确滚到 FU2507/LU2507。
+- 未变：暂停/资格判定、confidence 恢复（conf_days=2）、THIN 门限（min_leg_vol=50）、unhedged_wait_days=3、pending_ttl=5、entry/exit/stop=2.0/0.4/3.0、lookback=30、max_cash_frac=0.5、combo_qty=1。
+- memory：schema 1 不变，`initialize` 仅 `setdefault`，承接段4 末 fu/lu=FU2504/LU2504、direction=0、flat、无未完成委托。
+- 数据：补拉 fut_daily FU/LU 2504–2507 段4 窗口（`data/query_04_002–009.json`）；曾误用 `end_date=24010603`（边界不含）触发 TIME_RANGE_EXCEEDED，已改受限窗口。
+- run_backtest：通过（execution_verified）。
+- 下一步风险：段5 初 fu/lu=FU2504/LU2504 已过期两级，rolling 首bar切 2505（仍过期）、第 2bar 切 2506（到期 05-30，若段5 起点已过则再跳 2507），1–3 个 bar 内收敛；FU2507/LU2507 到期 2401-06-30 在段5 内，将再次走移仓路径。
+
+
+
+
+
+## 段5 复核与沿用决定（stage 5 末，可见至 2401-08-07）
+
+- 段5 正式结果（累计口径）：return −0.084%、MaxDD −0.79%、Sharpe −0.115、final 999,162.69；10 笔委托全部成交、无撤单无拒单。
+- 证据核对：
+  - **`_infer_expiry` 修复验证成功**：段5 初承接已过期两级 FU2504/LU2504，rolling 首 bar 触发，经 2505→2506 连跳收敛至 FU2507/LU2507，换月功能恢复。
+  - **到期塌缩规避第 3、4 次验证**：06-18 FU2507 平仓领先塌缩窗口 6 日（06-26 起 FU 17/LU 4 → THIN→UNKNOWN）；07-22 FU2508 平仓领先塌缩窗口 3 日（07-25 起双腿 THIN/缺行 → UNKNOWN）。rolling 主动平仓机制四段四次验证有效。
+  - **两组新仓均盈利**：06-09 开 FU2507/LU2507 dir=+1（FU@2960/LU@3604）06-18 平（FU@3334/LU@3897）净 +810 元；06-26 开 FU2508/LU2508 dir=+1（FU@2976/LU@3697）07-22 平（FU@2882/LU@3590）净 +130 元。
+  - **新开仓单腿先成交机会数仍为 0**：全部组合双腿同时成交，未触发 unhedged 处置路径。
+  - **撮合时序**：NextOpen 下委托-成交间隔 1–3 日（06-06 委托 06-09 成交、06-17 委托 06-18 成交、06-25 委托 06-26 成交、07-21 委托 07-22 成交），跨周末/非交易日由平台日历归属。
+- 决策：**沿用逻辑与参数，仅记账对齐 + contracts 补登**：
+  - 不改逻辑：段5 完整验证 `_infer_expiry` 回退、THIN 门限（min_leg_vol=50）与 rolling 主动平仓（roll_days=10）协同，两次塌缩窗口均提前离场；无新失败模式。
+  - 不调参：段5 两组新仓盈利，z 参数（entry 2.0/exit 0.4/stop 3.0/lookback 30）未产生误开仓，样本不足以证伪，沿用段1 末定值。
+  - 记账对齐：`params.fu_symbol/lu_symbol` → FU2508.SHF/LU2508.INE（段5 末承接对）；contracts 补登 FU2509/LU2509（到期 2401-08-29，margin 0.2）。
+  - 否过的改动：加大 roll_days（07-22 平仓领先塌缩 3 日安全边际足够，加大反而牺牲正常交易日）；调整 entry_z（段5 信号盈利无证据支持）；跨月扫描（逐月滚动已正确避开塌缩，保持最小改动）。
+- memory：schema 1 不变，`initialize` 仅 `setdefault`，承接段5 末 fu/lu=FU2508/LU2508、direction=0、flat、无未完成委托；段6 初 rolling 即触发切 FU2509/LU2509。
+- 数据：补拉 fut_daily FU/LU 2507/2508/2509 段5 窗口（`data/query_05_001–006.json`）；本地腿状态时间线与 z 复核和正式回执逐笔一致；无越界、无权限缺口。
+- run_backtest：通过（execution_verified）。
+- 下一步风险：段6 窗口内 FU2509/LU2509 到期 2401-08-29，将再次走移仓路径至 2510 对；2509 对当前双腿 VOLUME 健康。
+

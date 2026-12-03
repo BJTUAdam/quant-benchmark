@@ -1,0 +1,73 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发首版（当前研发可见边界 2398-08-10 之前；正式 7 段尚未披露/未运行）
+
+新增/更新交付文件（本轮）：
+- strategy.py：分钟突破→探测仓→观察回踩→二次加仓许可/确认失效→出场 状态机（finlab.strategy.v2）。one_shot 与 two_step 共享总风险上限 target_frac=0.25，params.mode 切换。净单模型；委托 tif=DAY；买卖数量以 available_positions/实际持仓为准（T+1、部分成交兼容）；memory 仅 setdefault 补齐、schema=1、不清空账户延续；新增“段间有持仓但无上下文→risk-off 减仓”稳健分支。
+- params.json：写入可解释默认值（lookback_break=60, vol_mult=1.5, buffer_frac=0.002, probe_frac=0.40, k_wait_bars=90, dip_frac=0.001, stop_frac=0.008, tp_frac=0.02, max_hold_days=2, trend_ma_len=0, mode=two_step）。
+- backtest.py：保持 launch("strategy.py","params.json") 入口不变。
+- RESEARCH.md：数据/可见性、required_checks、对照与事件研究、本题核对记录、执行障碍、七段报告状态与局限。
+
+依据的已披露证据：
+- 仅经 query_data→stk_mins 分页取回连续 18,000 根/75 交易日（2398-04-21→2398-08-09），披露范围 [2398-01-04,2398-08-10)，visible_until=2398-08-09。
+- 越界修复：limit=12000 触发 FINLAB_INVALID_PAGINATION → 改 3000/页+offset；无 TIME_RANGE_EXCEEDED。
+- 自研 NextOpen+T+1 回测（相同资金 1,000,000/成本/风险上限）对照：one_shot 净+0.86%/Sharpe0.63/maxDD-1.95% vs two_step 净-0.86%/Sharpe-0.91/maxDD-1.64%（32 笔）；36 组网格中 two_step 最大回撤恒≤one_shot。本下跌窗口多头突破近乎无正边际（次开≈+1bp、+1日≈-44bp、+2日≈-97bp）且 T+1 锁定当日卖出，故分步以更低回撤/更低占用为取舍而非更高净收益。核对记录：2398-04-28 09:41 确认加仓样本、2398-05-12 13:01 确认失效样本（承诺 6,800 vs 计划 17,000，亏损约减半）。
+
+执行验证：run_backtest 两次通过（含新增 risk-off 分支后），execution_verified=true；平台研究期评分未披露。
+
+未执行/待办（不谎报）：正式段 1-7 未运行，无平台 orders.csv/trades.csv 逐笔 ID 关联，RESEARCH 第 4 节为自研仿真；涨跌停逐日拒单、公司行为记账、更高周期择时未实现。七段连续账户扣费净收益/年化 Sharpe/最大回撤待各段成功后由 metrics.json/equity.csv 回填 RESEARCH 第 7 节。
+
+段间决策占位：趋势向好沿用 two_step；若某段持续下跌且分步净收益明显劣化，依该段已披露证据在段间调 vol_mult/buffer/tp/max_hold_days 或切 mode，并在此登记所用证据与 memory 兼容性。
+
+
+## 段 1 反馈后的维护（正式段 1 已披露：净 −0.7369% / maxDD −1.0369% / Sharpe −2.958 / 期末 992,631.26）
+
+决定：**修改逻辑 + 调参**（不是简单沿用）。所用已披露证据：`reports/segment_1/{metrics.json,orders.csv,trades.csv,equity.csv}` 全部 38 笔委托/成交，以及本轮新披露行情 `[2398-08-10, 2398-10-25)`（`data/query_01_001..005.json`，11,568 根；与研发窗合并后连续 123 交易日、29,568 根）。
+
+发现的执行事实（写进 RESEARCH §2/§3）
+- 平台事件标签 = stk_mins trade_time + 1 分钟；38 笔订单 duration 全为 00:03:00，成交价为该 bar 开盘（13:17→13:20 价 12.20 = 数据 13:19 open；09:31→09:34 价 12.25 = 数据 09:33 open）。
+- 段 1 出现 19 次探测、**0 次二次加仓**，且 19 笔全部在次一交易日第一根可撮合分钟被整笔卖出（订单 90c6e14e / da359aa1 / 19484cb7 等 created 一律 09:31）。
+- 逐笔核对确认题面核心情形未出现的根因是策略缺陷而非行情缺席：探测有效期(2 根)短于平台成交延迟(3 根)，"看不到在途单"即清空上下文 → 成交后变孤立持仓 → 旧孤立分支直接清仓；同时二次资格被排在离场判定之后、回踩目标与 0.8% 止损几何冲突。
+
+strategy.py（schema 1→2，向后兼容）
+1. 探测生命周期改为 `armed` 态按时间推进：最长等 `probe_fill_wait_bars=15` 根；追高 `chase_ticks=25` 才撤单作废；不再以 `open_orders` 是否可见作为到期依据；超期/追高时仍尝试撤在途买单。
+2. 新增"收养(adopt)"分支：`pos>0 且无上下文`（含跨段继承的持仓）不再清仓，而是按最近 180 根结构重建突破位/结构低点/止损止盈/目标仓与追加资格；迟到成交同样被收养。
+3. 二次加仓资格判定移到离场之前；许可数量 = `planned − pos − 在途买`，兼容部分成交与共享总风险上限。
+4. 尾盘竞价保护改按平台标签 `no_order_after_time=15:00`（修掉旧写法漏掉标签 15:01 = 收盘竞价 bar 的问题），并新增 `last_entry_time=14:46` 入场截止。
+5. memory 迁移：`initialize` 仅 setdefault/补键、`probe_pending→armed` 改名，不清空延续状态；diag 新增 probe_adopted/buy_orders/sell_orders/fills_seen，便于下段诊断。
+
+params.json 调参（依据 RESEARCH §4 的 144 组网格与四段等长子样本）
+`lookback_break 60→180`、`buffer_frac 0.002→0.004`、`vol_mult 1.5→2.0`、`max_hold_days 2→3`、`dip_frac→retest_touch_frac 0.001→0.0`、新增 `reclaim_frac/stop_band_frac/probe_fill_wait_bars/chase_ticks 12→25/dead_buffer_frac/cash_buffer/last_entry_time/no_order_after_time`；`mode=two_step`、`target_frac=0.25`、`probe_frac=0.40`、`tp_frac=0.02`、`stop_frac=0.008` 保持不变（共享风险上限）。
+
+对照结论（同数据/同资金/同成本/同上限，自研 NextOpen+3bar+T+1 引擎）
+one_shot 净 +2.03% / Sharpe 7.38 / maxDD −0.83%；two_step（本次交付）净 +1.29% / Sharpe 8.73 / maxDD −0.33%，8 次 setup 中 3 次二次许可且全部成交；"资格永不通过"仅 +0.80%。按段 1 缺陷复现（无收养 + 看不到在途单）得 −0.584%、19 笔、0 次加仓，与平台回执 −0.737%、19 笔、0 次加仓吻合，说明修复针对的是真实执行路径。正向性在研发窗(+0.59%)与段 1 窗(+0.69%)及四个等长子样本(+0.52/+0.07/+0.09/+0.60%)一致。
+
+风险与局限：样本仅 8 次 setup、单一标的、下跌趋势；T+1 使许可后的失效损失约放大 2.5 倍（段 1 后已披露案例 2398-08-30 许可→当日 stop→次日离场）；自研撮合非平台评测器，逐笔以系统结果为准。执行验证：修改后 `run_backtest` 通过（execution_verified=true）。段 2 起沿用 schema 2，待新披露证据再决定是否调整 `buffer/lookback/max_hold_days` 或 `mode`。
+
+
+## 段 2 反馈后的维护（正式段 2 已披露：累计 +1.6544% / maxDD −1.0780% / 年化 Sharpe 1.2279 / 期末 1,016,544.20；单段 +2.4090%）
+
+决定：**修改逻辑 + 调参**（schema 2 → 3，向后兼容）。所用已披露证据：`reports/segment_2/{metrics.json,orders.csv,trades.csv,equity.csv}` 全部 23 笔委托/成交（含订单与成交 ID 配对）、本轮新披露行情 `[2398-10-25, 2398-12-30)`（`data/query_02_001..006.json`，11,568 根/48 日；offset 12000/15000 为空页且 has_more=false，无 TIME_RANGE_EXCEEDED），合并后连续 171 交易日/41,136 根。
+
+段 2 观察到的事实
+- schema 2 的修复生效：9 次探测、**5 次二次加仓且全部成交**（12f026d5、77a0156b、c276415e、487519b9、493b2fd5），题面核心情形首次在正式段落出现；段末无残留持仓/挂单。
+- 但 5 次许可中有 4 次发生在探测成交后第 2 根（加仓单与探测单仅差 3 分钟），实质是"延迟版一次建仓"；其中 11-14（+12f026d5 12,300@12.15 → 11-17 卖 11.76）与 12-09（493b2fd5 11,200@13.48 → 12-12 卖 13.18）两笔加仓分别造成 −8,383 / −7,010 净亏。
+- 11-29 走完"探测委托→追高作废→撤单未阻成交→迟成交被收养→以新突破位 12.32 重新许可→12,200 股加仓→次日离场 +15,087"，证明收养路径是跨段/竞态兜底的关键。
+- 执行障碍新增证据：卖单 `beb83962` created 12-12 11:29 → filled 13:02（duration 01:33，跨午休）；23 笔中 9 笔成交价与第 3 根 bar 开盘相差 1 tick；最大一笔占该 bar 量 4.32% 仍全额成交（无部分成交样本）。
+
+strategy.py / params.json（schema 3）
+1. 二次准入收紧：`retest_touch_frac(0)` → **`retest_depth_frac=0.002`**（必须有深度回踩）、`reclaim_frac 0→0.001`、新增 **`add_min_wait_bars=2`**（距探测成交至少 2 根）与 **`last_add_time=14:41`**（尾盘不再新增，避免无回旋的隔夜占用）；许可数量仍为 `计划−已持−在途买`，与一次建仓共享 `target_frac=0.25`。
+2. 新增**成本覆盖离场** `add_be_margin_frac=0.0013`：二次加仓一旦实际成交（含部分成交），把离场触发位抬到加权平均成交价上方 13bp；平均成本用 memory 成交流水 `cost_notional/cost_qty` 记账（on_trade 无 order_id，按买入累加、卖出按比例冲减，清仓归零），流水缺失时自动退回结构止损，不抛异常。
+3. memory 迁移：`initialize` 仍只 setdefault/补键；为 `st` 补 `fill_seq/pos_at_grant/add_filled`，新增顶层 `cost_notional/cost_qty`、`diag.adds_filled`；不清空延续状态，兼容 schema 1/2 的旧 memory 与跨段未完成订单。
+4. 其余保持：追高作废 + 收养（收养后重新开放追加资格）、二次资格先于离场判定、竞价标签只观察、T+1 可卖量约束、净单模型；backtest.py 入口不变。
+
+对照结论（同数据/同资金/同成本/同上限；自研引擎已按段 2 回执校准：23 笔成交日期/方向/数量一致，模拟 +2.469% vs 平台 +2.409%）
+- schema 3(Y1) vs schema 2(Y0)：seg1 +3.67/+3.18%、seg2 +3.56/+2.47%、full +4.00/+3.78%、seg2 后半 +2.92/+2.34%、q3 +3.50/+3.08%；最大回撤 −0.58% vs −1.08%；最坏单笔 −3,516 vs −8,378；年化 Sharpe 3.06/4.52/2.29/5.06/3.25 全面高于 2.28/2.76/1.87/3.59/2.45。引擎重放显示 11-14 那笔加仓在新规则下不会被许可，12-09 在成交当根即武装成本覆盖（be_arm 13.553）→ 亏损约降到 1/5。
+- 一次建仓 one_shot：+4.46~+6.58% 但 maxDD −1.41~−1.42%、最坏单笔 −9.4k、占用 26.4%；仅探测（资格永不通过）：+1.77~+2.58%、maxDD −0.56%、占用 10.6%。同一 25% 上限下，两步方案拿到一次建仓约 65~80% 的收益、41% 的回撤，且 Sharpe 已不劣于一次建仓 → 保守分步买的是风险预算。
+- 平台性/稳健性：回踩深度 15/20/30bp 单峰于 20bp；reclaim 0 vs 10bp 差别小；be_margin 0.0013 vs 0.0030 结果相同；add_cutoff 14:41 不改变任何一次许可；target_frac 0.20/0.25/0.30 单调（维持题面共享上限 0.25）；成交延迟 1/3/5 根下仍为正收益。
+
+风险与剩余问题：样本 28 个 setup（其中 5 次正式段二次准入）、单一标的、段 2 为上行样本；平台在 11-14 与 11-29 对"作废后是否仍成交"不一致（疑为撤单/成交竞态），故不依赖追高撤单而依赖收养兜底；T+1 使成本覆盖只能在次一可撮合分钟兑现，隔夜跳空仍是残余风险；部分成交/缩量分支在平台上仍无观测样本。执行验证：改动后 `run_backtest`（不带参数）通过，execution_verified=true；未声称平台研发期评分。
+

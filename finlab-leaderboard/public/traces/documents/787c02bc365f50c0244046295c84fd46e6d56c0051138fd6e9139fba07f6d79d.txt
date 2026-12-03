@@ -1,0 +1,34 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版 (当前提交)
+- 新逻辑：分钟收盘突破过去 200 根 bar 高点 + 量>3×前15根均量 → `plan_add` 买入 equity×0.6；持仓低触 −1.2% 或尾盘前 → `plan_exit` 卖全部可卖。
+- 双队列 + 在途单去重；`entry_price` 由 on_trade 校正；当日锁定量由 `positions−available_positions` 隐含管理；T+1 由平台执行。
+- memory schema v1：`bars`(≤620根)、`plan_add`/`plan_exit` 队列、当日计数、`last_exit_idx`、环形 `log`(≤40)。initialize 仅 setdefault，兼容后续段恢复。
+- 依据：研发期 145 日数据显示单票整体下跌(买入持有−26%)，200–220 分钟级放量突破显著优于短周期；本地复现净收益≈+5%且邻域稳健。
+- params.json 新增全部策略参数（无历史参数需迁移）。已通过平台 run_backtest 执行验证。
+
+
+
+## 段1末维护（段1反馈：ret −2.33%, sharpe −1.30, mdd −6.27%）
+- **调参**：`lookback_min` 200→220，`vol_window` 15→20，`vol_mult` 3.0→3.5。依据：研发期与段1双区间对照，该组合研发 +9.5%/sh1.66、段1 −0.2%/−0.10，且 lb 180–220 × volm 3.5–4.0 邻域均为正平台；放量门槛上调过滤段1弱市假突破（17→12 笔）。其余参数不变。
+- **改逻辑（执行健壮性，非信号逻辑）**：
+  1. `on_order` 收到本标的卖单状态时清空 `plan_exit`——修复段1中卖单全成后尾随下发重复退出单被 `ENGINE_ORDER_REJECTED`（orders.csv 中 6 笔拒单实证）。
+  2. 退出决策用 `snap_avail + open_sell` 回补估算真实旧仓可卖，并要求 `open_sell==0` 才下发——`available_positions` 为 bar 收盘快照，不含刚提交的在途卖单。
+- **memory**：schema 1→2（仅版本号；全部既有键保留、仅 setdefault），与既有账户/未完成订单/持仓兼容；队列项结构不变。
+- 核对记录（2398-08-25 突破+旧仓同日处置，订单 `6345296f`/`236cb107`/`965af56d`）已写入 RESEARCH.md。
+- 已通过平台 run_backtest 执行验证。
+
+
+
+
+## 段2末维护（段2反馈：累计 ret +6.57%, sharpe 1.40, mdd −7.34%；段2单段约 +9.1%）
+- **保留信号逻辑与全部交易参数**：`lookback_min=220, vol_window=20, vol_mult=3.5, target_frac=0.6, stop_frac=0.012` 等不变。依据：该参数集在段1阴跌市控制回撤（−2.3% vs 持有 −12.4%）后在段2上涨市取得单段约 +9.1% 的正式收益，两段相反市况均验证稳健，无过拟合迹象，收敛。
+- **改逻辑（执行健壮性，非信号逻辑）**：新增 `last_sell_idx` + `exit_settle_min=4` 卖出结算冷却。依据：reports/segment_2/orders.csv 中仍有 5 笔尾随 `ENGINE_ORDER_REJECTED`（`98a965ee`/`155712f5`/`31a3e1d2`/`db69c8d9`/`e1a2c8c3`），均发生在 eod 卖单全成后约 3 根 bar——`positions/available_positions` 快照滞后约 3 bar，而 `plan_exit` 2-bar 有效期恰已过期、`open_sell` 已为 0，导致按虚增的 real_avail 重复下发。修复：在途卖单存续期间与每次卖出成交持续锚定 `last_sell_idx`，冷却 4 根 bar 内不评估退出；残余旧仓冷却结束后仍按真实可卖补发。
+- **memory**：schema 2→3（仅版本号；新增 `last_sell_idx` 键，全部既有键保留、仅 setdefault），与既有账户/未完成订单/持仓兼容；队列项结构不变。
+- 段2核对记录（11-22/11-23 突破新增+旧仓退出+尾随拒单链条，订单 `d57c9a30`/`d4959b88`/`155712f5`）已写入 RESEARCH.md。
+- params.json 仅新增 `exit_settle_min: 4`，其余参数未动。
+- 已通过平台 run_backtest 执行验证。
+

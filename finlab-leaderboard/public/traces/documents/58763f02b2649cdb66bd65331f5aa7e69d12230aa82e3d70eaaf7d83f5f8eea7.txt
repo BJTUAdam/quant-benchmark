@@ -1,0 +1,22 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 2026-11-25 研发首版
+
+- 新增三态证据机（CERTAIN/UNCERTAIN/INVALID/WARMUP）驱动 000001.SZ 多头仓位。
+- 核心决策：同一不确定证据下，可卖旧仓减仓/退出、未完成买单撤销、T+1 锁定新仓不强行卖出（解冻后按当日状态处置）；CERTAIN 状态才允许新增买入且受现金约束。
+- 研发对照（同区间同撮合假设）：区分方案 +4.12%/Sharpe 0.58/MDD -6.18%，优于统一参与 -4.14% 与统一退出 +4.13%。选 w_uncertain=0.0（不确定即退可卖仓）为提交默认。
+- memory 结构 schema=1：price_buf(≤80)、adj_map(≤400)、buys(≤60)、audit(≤30)、pending_buy、bar_idx、last_state；全部为有限原生 JSON，跨段兼容。
+- params.json 可调：dev_hi/dev_lo/vol_cap/idx_bad/fast_drop/w_certain/w_uncertain/lot。
+- 待执行：平台 run_backtest 运行性验证（本次交付前执行）。
+
+
+## 2026-11-26 段 1 复盘：保留逻辑与参数
+
+- 正式段 1 结果：扣费净收益 +24.12%（期末权益 1,241,171.63），Sharpe 4.19，MDD -1.99%，超额基准 +5.26%。
+- 状态回放与平台订单逐笔吻合：8/28 转 UNCERTAIN → 8/29 清可卖仓避开 9 月下跌；9/24 CERTAIN → 9/25 买入；9/30 转 UNCERTAIN → 卖单 GTC 跨非交易日 10/8 @13.42 成交。T+1 台账与 available_positions 口径一致，无执行障碍。
+- 决策：不改 strategy.py / params.json。依据：(a) 决策链完整兑现差异化处置；(b) 仅观察到 CERTAIN 下 300/100/1600/200 股小额再平衡卖单，佣金约 32 元，不值得引入逻辑变更风险；(c) 高波动期 vol20>2% 致 CERTAIN 不可达而保持现金，属设计内行为。
+- memory 结构 schema=1 不变，跨段兼容；未完成订单与持仓随账户延续，本段末账户为空仓+现金。
+- 已用证据：daily/adj_factor/index_daily（可见至 2400-10-23）+ reports/segment_1 订单成交回执；未越界查询。
+

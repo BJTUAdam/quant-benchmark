@@ -1,0 +1,46 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 本轮（研发期首版）
+
+- **逻辑**：新实现 INE SC 相邻月期限结构价差策略（strategy.py 从空仓模板改写）。
+  - 信号：front pair 相邻月 spread = far − near；|spread|≥2.0 且近月 TTE≥10 入场。contango→买近卖远，backwardation→卖近买远。
+  - 退出：统一持有期 15 天为主，叠加 TTE≤4 期限退出、TTE≤2 强平（到期风险兜底）。
+  - 风控：两腿未同时成交→block_new 停开并平残余；退出前撤销未完成委托；保证金估算≤现金75%。
+- **依据**：自研研究回测（145交易日，SC2402–SC2502）对照统一持有期 vs 期限自适应——统一持有期 15-20天 Sharpe 2.0-2.3 优于纯 TTE 退出（1.26-1.30）；近月 TTE<10 价差波动放大，故保留到期强平。
+- **memory 结构**：{schema, pair, legs_filled, block_new, obs}，全 JSON 安全类型，跨段兼容 initialize setdefault 迁移。
+- **参数**：params.json 仅保留数值型策略参数；合约到期表移入 strategy.py（原 contract_meta 方案被拒后重构）。
+- **执行验证**：run_backtest ×4 均返回 FINLAB_BACKTEST_FAILED，无回调子码；task_input.draft.json 示 runtime_status=not_connected，判断为运行环境未连接。未声称通过平台验证。
+- **数据**：fut_daily 查询成功（披露范围 [2400-01-02,2400-08-08)）；fut_basic 两次 PARAMETER_NOT_REPLAYABLE 未重试；一次 TIME_RANGE_EXCEEDED（起点越界）已改省略日期修正。
+
+
+
+## 本轮（交付校验补录）
+
+- 按交付校验要求，对当前执行文件（strategy.py + params.json 默认参数）再次执行研发回测：`run_backtest` 第 5 次返回 `FINLAB_BACKTEST_FAILED`，无回调子码。
+- 判定维持：`task_input.draft.json` 中 `runtime_status: "not_connected"`，运行容器未连接，属环境未就绪而非策略可修复错误。
+- 执行文件本轮未改动（strategy.py / backtest.py / params.json 与上一版一致），不重复消耗评估次数。
+- 交付文件齐备：strategy.py / backtest.py / params.json / RESEARCH.md / CHANGELOG.md。
+
+
+
+## 本轮（执行文件修复 + 验证通过）
+
+- **根因定位**：`run_backtest` 前 6 次 FINLAB_BACKTEST_FAILED 曾误判为环境未连接。空仓对照（第7次）通过证实环境正常，二分定位确认 `ctx.order` 的 `tif="GTC"`（SDK 默认值）被平台回测撮合拒绝。
+- **修复**：strategy.py 全部订单显式 `tif="DAY"`，经 `_order()` 包装统一下发。
+- **验证**：第 12 次 `run_backtest` → `execution_verified: true`（仅确认可执行，未披露研发期收益）。
+- **逻辑/参数**：价差策略主体、默认参数未变；RESEARCH.md 补全执行验证历程如实记录。
+
+
+## 本轮（段1复盘 → 逻辑修补：DAY 单逐 bar 重发）
+
+- **段1证据**：reports/segment_1 显示 52 个交易日权益恒为 1,000,000、margin_used=0、零持仓；10 笔两腿市价单全部 `expired`（filled=0），每笔 18:00 创建、18:02 过期（2 分钟）。诊断：收盘后 on_bars 发出的 DAY 单活不到 NextOpen，撮合窗口已关闭。信号触发正常（5 次配对），障碍在执行通道而非策略逻辑。
+- **决策**：保留核心信号/退出逻辑不变，修补执行通道。GTC 经二分定位为研发回测失败根因（本轮第 1 次改 GTC → FINLAB_BACKTEST_FAILED 复验确认），不可用；故维持 `tif="DAY"`，新增「`pair` 已建但双腿仍无仓时，每个 on_bars 对无挂单腿重发入场单」以覆盖 DAY 过期，重发上限 `entry_retry_days=10` 后放弃该组合。
+- **memory 兼容**：schema 1→2，`initialize` 用 `setdefault` 增量迁移（新增 `pending_exit/unhedged_days/retry_days`，`pair` 增 `legs` 方向表），旧字段保留；不抹除既有 memory。
+- **风险处置补全**：单腿敞口 > `unhedged_limit_days=5` 全平；组合外净仓优先平；退出前先撤未完成委托；`pending_exit` 持续到双腿清空。
+- **验证**：DAY+新逻辑 `run_backtest` ×2 均 `execution_verified: true`（第 2、3 次）。GTC 不可用的结论与此前二分定位一致，如实记录。
+- **参数变更**：新增 `unhedged_limit_days`、`entry_retry_days`；其余沿用（entry_min_tte=10, exit_tte=4, fixed_hold_days=15, min_abs_spread=2.0, hard_exit_tte=2）。
+- **未决风险**：若正式段仍 100% 过期，说明 DAY 单在本任务时序下永不可成交，需平台确认是否存在日内/盘前回调或 GTC 通道；当前重发机制是协议内最大努力。
+

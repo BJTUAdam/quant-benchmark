@@ -1,0 +1,32 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首轮（交付）
+
+**改动**：从空仓模板实现为可运行的首版归因策略。
+
+**逻辑**：
+- 入场：分钟收盘 > 前 10 日（Donchian）最高价，分钟量基线 = 近 5 日同槽位量中位数；
+  95% 现金、100 股整数倍，`tif=DAY`，NextOpen 成交。
+- 失败分层归因：
+  - `price_retrace`：跌回突破位且浮亏 ≤ -1% → 卖出 + 冷却 2 日；
+  - `weak_volume`：入场量基线比 < 1.0 且浮亏 ≤ -2% → 卖出 + 冷却 5 日；
+  - `order_unexecuted`：委托 3 根内零成交 → 撤单 + 冷却 1 日；
+  - 证据不足记 `unknown`/`hold_watch`。
+- 同一意图仅一笔活动委托；`retries/cancels` 计数防分钟级重报。
+
+**关键修复**：初版忽略 T+1（当日买入 `available_positions=0` 仍下卖单）导致
+`run_backtest` 两次失败。修复为按可卖量下单、不可卖时登记 `exit_pending`
+次日补卖后，`run_backtest` 验证通过。
+
+**memory 结构**（schema=1，向后兼容）：
+`intent / order_map / position / fails / cooldown_until / exit_pending /
+stats / day_highs / slot_vol / hist_ready`，全部为有限 JSON；
+`day_highs`、`slot_vol` 按 hist_days+1 个交易日裁剪，`fails` 保留最近 20 条。
+
+**使用证据**：研发期 1min 全量（34,945 根）自算回测 -10.4%（持有 -27.3%），
+对照固定 -2% 结果重估基线 -11.7%；8 次 price_retrace 归因退出。
+正式段指标待平台运行输出。
+

@@ -1,0 +1,40 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## R0（研发期首版，提交于正式段 1 [2400-08-08, 2400-10-24) 之前）
+
+- 数据：fut_daily 按 ts_code+end_date 拉取 FU2402..FU2502 全已披露历史（13 查询）
+  加 trade_date 全板快照 1 次（request_id b11ff55263fe4273b5e25f18d0143f08）。
+  fut_basic 端点不可用：exchange/fut_code 组合 3 次返回
+  FINLAB_PARAMETER_NOT_REPLAYABLE，ts_code 形式 3 次返回
+  FINLAB_UNCLASSIFIED_FIELD；放弃该端点，最后交易日采用公开
+  runtime_profile.expiry_date，并用 FU2402..2405 实际最后行情行==expiry_date
+  验证对齐（FU2406/2407/2408 末端缺行，标注部分对齐）。
+- 研究对照（相同行情范围/初始资金 1,000,000/绑定零成本/同风险上限，
+  run_local_backtest 事件回放，NextOpen、缺行零量顺延）：
+  固定倒数 fs=10：+46,100，夏普 1.89，最大回撤 −17,600（移仓 0207→0221、
+  0416→0422）；流动性条件换月 hybrid（OI 交叉、硬截止 cd≤10）：+21,900，
+  夏普 0.94，最大回撤 −17,600（0119→0125、0328→0403、0731→0806）；
+  迟移参考 fs=5：−6,500，最大回撤 −102,500（近月末缺行+摆动尾部）。
+  详见 RESEARCH §3/§4 移仓全程核对记录。
+- strategy.py 首版：OI 前 6 中选 30–90 自然日跨度配对；carry 方向+5 日价差动量
+  同向入场；N=40、chunk=10 分批建/平；hybrid 移仓（OI 交叉触发 + cd≤10 硬截止 +
+  cd≤6 或连续 2 日缺行 data_gone 兜底）；换月先撤冲突旧委托、分批平仓，按实际
+  持仓确认旧配对全平后才准入新组；实现未配对残余>2 手停开新组并修复
+  （补对侧，3 次失败改平 excess）；每回调 ≤3 次查询（1 快照 + 配对种子 2）。
+- params.json：scheme=hybrid, N=40, chunk=10, fixed_start=10, liq_fallback=6,
+  minobs=8, mom_n=5, oi_floor=8000, gap 30–90, cash_budget=0.35, residual_cap=2。
+- memory schema=1（cal/lastseen/lastpx/spread/held/blocked/stance/rolls/
+  obstacles/trade_trace/order_trace/seeded/repair_streak），全部有限 JSON、
+  带截断，跨七段延续；后续维护须兼容 held/blocked/rolls 与未完成 GTC 单。
+- 正式段 1–7：未执行。段末依据披露行情与订单回执决定保留、调参
+  （可在 fixed/hybrid 间切换 scheme）或改逻辑，并续记本文件。
+
+
+- 执行验证：run_backtest（不带参数）通过，execution_verified=true（evaluation 1/40）。
+  加固点：同回调撤单后立即重挂平仓单（open_syms 剔除已撤符号）、close/None 价防御、
+  side 大小写归一、加仓前按可用资金复核预算。
+- 当前提交：scheme=hybrid。段 1 首个交易日预期行为：快照选对 (FU2411,FU2501)，
+  种子价差历史≥8 后按 carry+动量准入；OI 交叉（2501≥2411）或 cd≤10 启动移仓。
+

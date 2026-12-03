@@ -1,0 +1,39 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 R1（研发期首版；披露边界 2398-01-04 ≤ t < 2398-08-10）
+
+**交付**：`strategy.py`（B 臂：日中轴下沿回归买入 + 连续失败暂停新增并冷却）、`backtest.py`（`finlab.sdk.launch` 入口，未改动）、`params.json`、`RESEARCH.md`。memory `schema=2`，首次运行自建；本轮无需兼容历史账户。
+
+**数据动作**
+- 仅用契约冻结的 `stk_mins` + `ts_code,trade_time,open,high,low,close,vol`，`freq="1min"`，offset 分页取得 2398-01-04~2398-08-09。
+- 修正首次越界：2398-01-01~01-15 返回 TIME_RANGE_EXCEEDED（披露起点为 2398-01-04）→ 按响应 `meta.disclosure_range=[2398-01-04,2398-08-10)` 缩量重试。
+- `freq="60min"` 返回 FINLAB_PARAMETER_NOT_FROZEN → 日中轴改由 1min 收盘按日聚合。
+- 补齐 2398-05-06 分页缺口（request_id `35a3de7eb3cb4a98a9bc3228777be133`、`cd12317c801d40929149dacca2073403`）；最终覆盖 144 交易日 × 241 根 = 34,704 根，无缺分钟。无行情日期 2398-01-29~02-06、04-01~04-05、04-30~05-05 记录为覆盖缺口，不补价、不当作停牌信号。
+
+**逻辑选择依据（已披露证据）**
+- 日内尺度扫描（W=20/30/60 分，K=1.5~2.5，含/不含 reclaim，确认 60~240 根）全部负期望，t=-4.5~-65.9；赢家均值 +25.3bp 对往返成本 16bp（佣金 3+3bp、卖出印花税 10bp）不成立，叠加 T+1 无法当日了结 → 中轴改为 20 个已完成交易日收盘均值，确认窗口 FHZ=240 根（≈1 个交易日）。
+- A/B 对照（同区间、同 1,000,000 初始资金、同费用、同风险上限：单次 10% 权益、总敞口 30%、单事件最多 3 次入场、止损 6%、时间止损 1920 根；唯一差别是否启用暂停冷却）：
+  A 照常重试 net **-5.74%**、Sharpe -1.62、MDD -8.08%、入场 50、price_fail 50、≥2 次连续失败事件 16、亏损性平仓 -105,004、费用 5,903、期末仍持 21,400 股（浮亏 -7,418）；
+  B 暂停新增并冷却 net **+1.03%**、Sharpe +0.44、MDD -2.11%、入场 22、price_fail 22、≥2 次连续失败事件 7、亏损性平仓 -39,006、费用 3,572、期末空仓。
+  7 次暂停 100% 由"同一事件连续 2 次未回中轴"触发；被拦注入场反事实均值 **-36.7bp**（胜率 39%）。
+- 半段稳健性：H1 +3.65pp、H2 +1.66pp；12 组参数邻域 B 均优于 A（+0.4pp~+8.7pp）⇒ 保留 B 臂，`COOLDOWN=true`。
+- 另测 C 臂（冷却 + 趋势准入）未优于 B，不作为提交参数。
+
+**实现修复（同轮）**
+1. 研究脚本：attempt 裁剪后仍按下标引用（改为对象引用）；前向确认窗口下标越界（改为严格边界）；`/tmp` 不跨调用持久（改为单次脚本内完成）。
+2. `strategy.py` 草稿缺陷：成交回调未把入场置 `filled` ⇒ price_fail 永不记账 ⇒ 已在 `on_trade` 标记并回填 `b/fill/eid`；缺"尾盘竞价前撤在途委托"分支 ⇒ 新增 `_kill_pending()`，`NOINT_MIN=14:56` 后不发新单（15:00 竞价分钟仅观察）。
+3. 记账拆分：`price_fail / order_fail / sell_order_fail / real_loss / t1_block / cancel / partial` 独立计数，事件级 `pf/of/rzl` 存入 `events` 字典，使事件关闭后的平仓仍能归属正确事件。
+
+**机会数与未出现情形**：order_fail=0、partial=0、cancel=0（单笔约 9.9 万元 vs 分钟成交额 10⁵~10⁶ 股，10% 参与率上限不 binding）；所选 ND=20 下 t1_block=0，但 ND=10 变体出现 42/37、ND=40 变体出现 122/187 个"退出条件成立但当日无可卖量"分钟，作为 T+1 约束证据保留。
+
+**memory 兼容**：全部 JSON 原生；`events≤40, att≤120, fails≤80, log≤200, lots≤300, dclose≤160`，避免 REPLY_TOO_LARGE / MEMORY_NOT_JSON_SAFE；段间延续现金、持仓、未成交委托与本状态。
+
+**验证状态**：平台无参数 `run_backtest` 已通过（仅确认可执行，不含研究期收益）；正式段 1–7 未执行，本记录不含正式段结论。
+
+**段末既定动作**：仅用该段已披露的 `equity.csv / metrics.json / orders.csv / trades.csv` 与 `memory.log` 计数（`trig_event/trig_trail/pause/price_fail/order_fail/readmit/coolbars`）决定保留、调参或改逻辑；若出现较多 order_fail 优先调 `EXP/NOINT_MIN/PER`，若连续失败仍集中在暂停前发生优先调 `PAUSE_F/COOL/TRAIL_F`。
+
+
+**R1 收尾补充（同一轮）**：`strategy.py` 最终增加委托/成交回报时序保护 —— 当在途委托从 `open_orders` 消失但从未收到成交回报时，先把该笔入场标记为 `gone`，下一根行情仍无 `on_trade` 回报才计 `order_fail`（卖出侧计 `sell_order_fail`）；`on_trade` 的匹配同时接受 `sent/gone` 状态，避免把已成交误记为未成交，也避免残留永不确认的僵尸 attempt。`NOINT_MIN=14:56` 之后不发新单、收盘竞价前撤单的分支保留。参数未变（`params.json` 与上文一致）。修改后再次执行平台无参数 `run_backtest`：**通过（execution_verified=true， evaluations 3/40）**，仍仅确认可执行，不含平台研发期收益指标。正式段 1–7 未执行，研究期结论以 RESEARCH.md 第 5、6 节为准。
+

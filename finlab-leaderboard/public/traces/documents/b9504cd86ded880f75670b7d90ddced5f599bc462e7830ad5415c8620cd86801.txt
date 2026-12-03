@@ -1,0 +1,108 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期首版（2398-08-09 前）
+
+- 拉取并核对 2398-01-04..2398-08-09 全部 145 个交易日分钟线（分页 14 次查询）。
+- 对照回测：方案A（缺口确认立即跟随）显著优于方案B（回撤后二次突破）。
+  A gap≥1.0% 7 笔 +15.6%/Sharpe 3.0/MDD 0.47%；B 同阈值 5 笔 +8.6%。
+- 决策：主逻辑用方案A + gap_threshold=0.008 + 次日尾盘（14:56 决策）退出；
+  `entry_mode` 参数保留 second_break 以便段间对照；方案B信号层继续统计三层机会。
+- memory schema=1：prev_close、当日缺口锚点/确认状态、三层计数、check_log(≤60)。
+  兼容后续段延续（不清空 memory）。
+- 已知限制：B 层信号在平台正式运行中仅统计不发单（entry_mode=immediate）；
+  后续段可根据披露的 segment 反馈再调参。
+
+
+## 段1后修订（2398-10-24 段末，schema 1->2）
+
+证据：reports/segment_1/ total_return -15.73%、MDD -17.89%、Sharpe -4.77；
+orders.csv 仅 1 笔买入（09-13 @12.75, 73,700 股），此后无卖出。
+诊断：退出依赖 on_trade side=="buy" 标记 hold_entry_day，平台事件未匹配，
+标记永远为 None → 退出分支整段失效，持仓裸持 6 周（12.75→10.62，-16.7%）。
+
+变更（仅影响后续决策，既有持仓/现金/memory 保留）：
+1. strategy.py：
+   - entry_day 改由 on_order FILLED 事件 + on_bars portfolio.positions>0 兜底
+     共同确认，不再依赖 on_trade 的 side 语义（side 一律 .lower() 比较）。
+   - 退出改三通道：hold_days 到期、invalidate_exit（缺口回补，默认改 true）、
+     stop_loss_pct=3%（新增参数，防再次整段裸持）。
+   - initialize 补齐 days_held_count/last_counted_day/entry_price 等 setdefault。
+   - 已有持仓在段间延续时由 on_bars 兜底补标 entry_day（entry_backfill 日志）。
+2. params.json：新增 "stop_loss_pct": 0.03，"invalidate_exit" 改 true；其余不变。
+3. memory schema 1->2：仅 setdefault 新增键，不重置既有键，兼容段间延续。
+
+离线复核（同段公开数据自写模拟）：修复后 09-14 缺口回补退出、09-30 止损退出、
+10-17 退出，全段约 -3.7%（vs 实际 -15.7%），差异主要来自消除裸持阴跌。
+段内 3 个缺口次日退出均为小幅负收益，本段方案A假设未获行情支持；
+主逻辑仍保留方案A（研发证据），风险层（失效+止损）已落实。
+验证：本次修改后 run_backtest 执行验证通过。
+
+
+
+
+## 段2后修订（2398-12-29 段末，schema 2->3）
+
+证据：reports/segment_2/ 累计 total_return -9.92%、MDD -18.58%、final_equity 900,805
+（段内自 842,737 回升约 +6.9%）。orders.csv 显示 6 笔完整往返
+（11-11/11-24/11-29/12-01/12-05/12-22 入场，三盈三亏），执行修复生效；
+但 14:56 决策的卖单落入收盘竞价窗口（14:57-15:00，vol=0 分钟），
+连续 ENGINE_ORDER_REJECTED，顺延至 15:01 提交、次日开盘成交：
+11-24 仓位拖到 11-28（隔周末），12-01/12-05/12-22 三笔 invalidate 顺延至
+次日 09:31-09:32 才触发。
+另发现失效退出用"当日前收"，持仓跨日后退化为"跌破昨日收盘"的
+trailing 条件，与缺口回补（回落至缺口日前收）定义不符；11-15 早盘
+出现 T+1 不可卖拒单噪声。
+
+离线反事实（同段公开数据）：exit_hhmm 14:56→14:45 时 6 笔中 3 笔改善
++2.4pp/+1.1pp/+0.6pp，最大变差 0.23pp，并消除全部竞价拒单。
+
+变更（仅影响后续决策，既有持仓/现金/memory 保留）：
+1. params.json：exit_hhmm 14:56->14:45；新增 exit_cutoff_hhmm=14:55，
+   该时刻后不再发新卖单（未成交条件次日重判），消除竞价拒单噪声。
+2. strategy.py：
+   - memory 新增 entry_gap_anchor（下单时记录缺口日前收）；
+     失效退出改为 px <= entry_gap_anchor（无锚点退回当日前收），
+     恢复"缺口回补"原语义。
+   - 买入下单提取为 _place_buy（A/B 共用），附带写入锚点。
+   - 卖单发出条件增加 hhmm <= exit_cutoff。
+3. memory schema 2->3：仅 setdefault 新键 entry_gap_anchor，不重置既有键；
+   段间延续持仓由 on_bars 兜底补标 entry_day（沿用）。
+4. 保留方案A（immediate）主逻辑与 gap_threshold=0.008：段2缺口样本
+   方向分化但大缺口盈利显著，阈值暂不收紧。
+
+验证：修改后 run_backtest 执行验证通过。
+
+
+
+
+## 段3后修订（2399-03-16 段末，schema 3->4）
+
+证据：reports/segment_3/ 累计 total_return -15.29%、MDD -18.58%、final_equity 847,087
+（段内自 900,805 回落约 -5.97%）。orders.csv 显示 3 笔方案A往返全部亏损：
+01-09(+0.89%缺口) 14.83->14.60 -1.55%、01-30(+3.11%) 15.56->15.10 -2.96%、
+03-15(+1.40%) 13.04->12.85 -1.46%。竞价拒单噪声已消除（卖出均在上午
+invalidate/锚点通道触发）；残余 <lot 卖单重发属无害日志噪声。
+关键证据：01-30 与 03-15 缺口日**首根分钟收阴**（15.60->15.50、13.05->13.03，
+当日收 15.15 缺口即回补），属于「缺口即回落」追高失败型。
+
+离线反事实（全部已披露分钟线，分段独立重置口径）：
+- gap_threshold 0.008->0.010 + first_bar_confirm：段3 0 笔（-5.6%->0%），
+  全区间 2398-01-05..2399-03-16 +20.4%/Sharpe 1.93/MDD -3.0%；
+- 分段复核同配置：研发期 +12.8%/2.67、段2 +6.8%/3.34、段3 0 笔，
+  各段一致占优——非段3单段过拟合；hold_days=2 各段一致变差，弃用。
+
+变更（仅影响后续决策，既有持仓/现金/memory 保留）：
+1. params.json：gap_threshold 0.008->0.010；新增 first_bar_confirm=true。
+   0.8-1.0% 档正式段四笔全亏（段2 -0.75%/-1.46%、段3 -1.55%），阈值收紧证据充分；
+   首根收阴过滤专挡「缺口即回落」追高型（段3两笔大亏）。
+2. strategy.py：A 层下单条件加入首根分钟 close>open 判定（fb_ok 记录进
+   gap_confirmed 日志）；memory 新增 stat_fb_reject 计数；on_finish 统计带出。
+3. memory schema 3->4：仅 setdefault 新键 stat_fb_reject，既有键不重置；
+   段间延续持仓由 on_bars 兜底补标 entry_day（沿用）。
+4. B 层（second_break）继续仅统计不发单：段3唯一候选 03-15 09:54 离线重放
+   也亏（-1.8%），无切换证据。
+
+验证：修改后 run_backtest 执行验证通过。
+

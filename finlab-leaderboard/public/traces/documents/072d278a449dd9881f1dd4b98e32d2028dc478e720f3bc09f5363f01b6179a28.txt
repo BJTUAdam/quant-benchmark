@@ -1,0 +1,152 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1 — FUT2Y-023 首版交付（研发期，2400-01-02 … 2400-08-07）
+
+**数据可见性修正（依据工具错误码）**
+- `fut_basic` 传 `fut_code` / `fut_type` → `FINLAB_PARAMETER_NOT_REPLAYABLE`：改为只用 `limit`（本 episode
+  白名单实际只接受 limit/offset），拿到 19 个已挂牌合约 FU2402…FU2508，`delist_date` 与 `fut_daily`
+  末次交易日逐一对齐。
+- `fut_daily` 传 `start_date=24000101` → `FINLAB_TIME_RANGE_EXCEEDED`：披露下界实为 2400-01-02
+  （`meta.disclosure_range=[2400-01-02, 2400-08-08)`）。改为 24000102/24000501 两段面板查询，
+  共 1733 行、`has_more=false`。越界一律重查而非当空表。
+- `run_research` 的 `data/` 只读（`OSError` 写入失败）：改为不落盘，每轮从 `data/query_*.json` 重建。
+
+**研究结论修正**
+- 首版连续合约用加法回接，且把调整量错记成换月日跨合约基差（72~300 点），注入假跳空，
+  使“均值回归”看似 +24%/夏普 2.25。事件研究（收盘决策→次日开盘成交）证明其前向收益为负
+  （MR k10 z1.5 h1..h5 = -0.86/-0.70/-0.52/-0.51/-0.60%）。
+- 改用收益连乘后假跳空降至 +0.167%/+1.270%；最终**完全不做回接**，信号与盈亏都基于所持合约
+  自身真实价格，展期收益由真实“平近开远”成交价产生。
+- 自建研究回测（独立于平台评测器）修正两处记账错误：重复扣费（`fee/1e-4*1e-4` 把整个名义本金
+  当手续费）、`continue` 前未落 `sym/vpx` 导致持仓无符号。
+
+**本轮决定**
+- 逻辑：FU 单腿方向组合。选腿 = 剔除距绑定到期日 <24 日历日 + 20 日均成交量最高 + 1.15 滞回；
+  方向 = 10 日与 30 日动量同向才开仓，分歧空仓（双周期投票以削平单周期在 145 天上的尖峰）。
+- 参数：`budget_mode=dynamic`、`target_notional_leverage=3.0`、`margin_buffer=0.20`、
+  `deleever_drawdown=0.30/factor=0.5`、`max_lots=120`、`residual_lot_cap=2`、`participation=0.05`。
+- 本题对照（同一撮合/结算/行情/初始资金/风险上限）：K=3 正常与保证金上调场景下 static 与 dynamic
+  完全一致（约束不触发）；信号反向压力场景 static 出现 15 个保证金超限日、回撤 -61.09%，
+  dynamic 超限日 0、回撤 -49.75%，代价是已实现亏损多约 4.5pp。故正式期沿用 **dynamic**。
+  容量吃紧对照（K=5/buffer 0.10）给出 160→144/146 手的资金受限决策记录，见 RESEARCH.md §6。
+- 静态参数来源注明：`runtime_profile.json` instruments 的 `margin_ratio/expiry_date/multiplier`
+  原样写入 `params.json`；缺失合约退回表内最大比例（低估比例才是越界方向）。
+
+**memory 兼容**：顶层 dict，`schema=2`，只 `setdefault` 新增键（history/budget/budget_ref/held/
+roll_pending/peak_equity/log/rolls/seeded/counters），不清空任何随段延续状态；所有值为 JSON 原生类型。
+
+**验证状态**：`run_backtest`（无参）通过 = 三个执行文件可在平台运行；未获得平台研发期评分。
+正式 7 段的扣费净收益/年化夏普/最大回撤待各段披露后由 `metrics.json` 报告。
+
+
+## 轮次 2 — 正式段 1 之后：按账户回执修正保证金与历史顺序口径
+
+**使用的已披露证据**
+- `reports/segment_1/metrics.json`：扣费净收益 +4.9846%、日收益年化夏普 0.7137、最大回撤 -23.3242%、
+  期末权益 1,049,845.77（formal_segment 1，settlement_mark，synthetic=false）。
+- `reports/segment_1/equity.csv` 48 行：恒等式 `equity == cash + margin_used` 逐行成立
+  → 平台 cash 是扣保证金后的净额。
+- `reports/segment_1/orders.csv` + `trades.csv`：反推实际保证金比例 FU2411 = 0.10（13 个持仓日）、
+  FU2501 = 0.09（8 个持仓日），而绑定 `runtime_profile.json` 写的是 0.20 → 首版估算高估 2.0~2.2 倍；
+  结算价由权益变动独立还原并与 margin_used 吻合（10-10 settle 2,989 → 263,629.8/(98×2,989×10)=0.0900）。
+- 费用口径：实际按名义额收费，2400-08-09…08-28 为 1bp，2400-09-05…10-21 为 5bp（逐笔 commission/filled_value 核对）。
+- 数据可见性：`fut_basic` 回执 meta 显示披露扩展到 `[2400-01-02, 2400-10-24)`、stage=1；
+  新增查询 `fut_daily` 24000808–24001023（574 行）与 `fut_basic`（21 行）均成功，无越界。
+
+**本轮决定：修改逻辑 + 调参（budget_mode 仍为 dynamic）**
+1. 修复 `history` 乱序：桥接页是日期倒序，旧 `_push` 又从头截断，段 1 首个容器里每个合约的
+   history 实际是“最早 45 天、倒序”，动量窗口读到陈旧/乱序价格；段 1 唯一一笔 98 手空头腿
+   （order 73620885，2,773 开空、2,901/2,906/2,912/2,850/2,743 分批买回，净亏 48,990 CNY ≈ -4.7% 权益）
+   即由此产生。新方案：seed 记录按 (合约, 日期) 升序写入并保留最近 45 条；`initialize` 增加幂等的
+   历史重排+按日去重（`hist_repair` 计数），只调顺序、不删观察、不动成交与记账。
+2. 保证金改为回执校准：`reported = equity − cash` 直接作为账户占用，反推比例入 `margin_obs`
+   （每合约最近 5 次，取最大 × `margin_safety 1.25`，夹在 [0.02,0.95]，不再被绑定值封顶；
+   未观测到时才用绑定 0.20）。现金口径自适应：net-of-margin 时 `free = cash`，不再重复扣占用。
+3. 资金闸门只约束开仓/加仓（`clip_exempt` 记录被放行的减仓）。段 1 的直接后果：旧口径把
+   98 手平多单切成 9/13/32/44 手、跨 08-23…08-28 四日走清（orders 6644c738/8c2a7eee/89b86ad5/c7e750ed），
+   账户占用 291,746→0；同一情形修正后 free=607,284、unit=3,027、head=275，不再拆分。
+4. 新增两道容量上限：`max_margin_share 0.55`（总占用/权益）、`participation 0.05`（近 5 日均量）。
+   压力对照（同一撮合/结算/范围/资金/费率）：保证金 ×3 时 dynamic 于 2400-02-28 把 80 手压到 47 手
+   （70 个缩量日、超限日 0、FULL 回撤 -9.5%），static 记 STATIC_OVER_CAPACITY 不修正（0 次修正；
+   ×5 场景 30 个超限日、最差占用/权益 1.24、回撤 -15.2%）。
+5. 风险参数下调：`target_notional_leverage 3.0→2.5`（段 1 98 手在 3 倍名义下两次 -19%/-20% 回撤）、
+   `deleever_drawdown 0.30→0.15` 并新增 `deleever_recover 0.05` 滞回、新增 `vol_cap_daily 0.045`、
+   新增 `short_cap 0.0`（不做空头；研发段修正历史顺序后 FULL 夏普 1.04→1.69、回撤 -28.5%→-15.5%，
+   且曲线持续 backwardation 使做空付展期成本；遗留空腿按 want=0 平掉）。
+6. 交付臂重放（自建研究回测，独立于平台评测器）：SEG1 +7.20% / 1.33 / -10.6%，
+   研发窗口 +30.95% / 1.82 / -14.6%，合并 193 日 +34.93% / 1.56 / -15.5%；
+   旧口径（绑定 0.20 + 净现金重复扣 + 闸门拦平仓）合并只有 +10.70% / 0.59 / -33.0%。
+   说明：我自己的段 1 重放给出 +10.61%/-23.78%（对平台 +4.98%/-23.32%），撮合细节仍有残差，
+   回撤与方向一致，收益数字按研究口径使用。
+
+**memory 兼容**：schema 2→3 只 `setdefault` 新增 `margin_obs / acct_margin / dlv_on`，
+计数器补零 `margin_recalib / hist_repair / volcap / margin_share_cap / short_blocked /
+static_over_capacity / clip_exempt`；`budget_ref` 增加第 6 个元素（当时的 K），K 变化时重锚一次名义预算，
+现金、持仓、未完成订单与既有记账全部保留。唯一“破坏性”迁移是 history 的幂等重排/去重（见 1）。
+所有值为 JSON 原生类型，log 行 ≤ 8 元素、≤ 60 行。
+
+**验证状态**：`run_backtest`（无参）通过，执行文件可在平台运行；未获得平台研发期评分。
+沙盒限制记录：`run_local_backtest` 拒绝 `exec/compile` 动态执行
+（错误信息“研究代码不能动态执行其他代码”），因此验证方式改为逐行转写 + AST 静态检查
+（导入仅 math/finlab.sdk，无 async，无动态执行，memory 键集合已枚举）。
+工具/写入限制记录：尝试落盘独立校验脚本被拒（“只允许四个交付文件与追加 CHANGELOG.md”），
+校验代码改为内联提交；正式段 2–7 成绩仍待 `metrics.json` 披露。
+
+
+## 轮次 3 — 正式段 2 之后：容量缩量从"二值棘轮"改为"连续节流 + 分级暴露"（schema 4）
+
+**使用的已披露证据（段 2 回执 + 新开放的 2400-10-24…12-31 行情）**
+- `reports/segment_2/metrics.json`：累计净收益 **-2.5706%**、日收益年化夏普 **0.0777**、
+  最大回撤 **-23.3242%**、期末权益 **974,294.32**（formal_segment 2，settlement_mark，synthetic=false）。
+  段 2 单段 = 974,294.32/1,049,845.77-1 = **-7.196%**（-75,551.45）。
+- `reports/segment_2/equity.csv` 49 行：`equity == cash + margin_used` 全部成立（零违例）；
+  `margin_used/equity` 最差 0.296，从未触及 0.55 上限；`funding_clip` 机会 0 次。
+- 新查询 `fut_daily` 24001024–24001231 与 `fut_basic`（23 合约，FU2511/FU2512 已挂牌）均成功，
+  披露 meta = `[2400-01-02, 2401-01-02)`、stage=2；无越界、无缺失行。
+- 用真实 `settle` 反推实际保证金比例：**FU2411 0.10、FU2501 0.09（…11-12）→ 0.10（11-13 起）、
+  FU2503 0.09**，即交易所在持仓期间（37 手 FU2501）把比例上调 11%，账户占用 102,031.2→114,922.0；
+  绑定披露仍是 0.20 → 静态参数高估 2.0 倍（本题核心情形，RESEARCH.md §14.2/§16.2）。
+- 费用分段修正：1bp ≤08-28、5bp 09-05…12-06、**1bp ≥12-13**（`11.51/1,150,560=1e-5`）。
+- 自建撮合复现 schema 3 交付版在段 2 的 11 笔成交（9 笔手数与价格完全一致，期末差 -1,379.9=0.14%），
+  因此变体比较沿用该 harness。
+
+**本轮决定：保留容量口径，修改逻辑 + 调参（budget_mode 仍 dynamic）**
+1. 保留（被回执证实）：`reported = equity − cash` 净现金口径、`imp/est` 回执校准 + `margin_safety 1.25`、
+   资金闸门只约束开仓/加仓、`max_margin_share 0.55`、`participation 0.05`、`vol_cap_daily 0.045`、
+   `short_cap 0`、移仓/残余闸门、`history` 幂等重排。
+2. 逻辑修改 A —— **分级暴露**：lookbacks (10,30) → (10,20,30)，`exposure_grades [0,0.5,1.0,1.0]`
+   按走多个数定系数。依据：段 2 有 4 次"分歧即清仓→隔日更高价买回"（2971/3010、3032/3102、
+   3124/3128、3065/3196），往返成本约 -7,800 且延迟去风险。
+3. 逻辑修改 B —— **连续风险节流替代二值 DELEEVER**：trailing `peak_window 90` 日峰值权益算 dd，
+   `thr_dd_start 0.08 → thr_dd_end 0.20` 线性降至 `thr_floor 0.35`，另有相对历史最高权益的
+   `hard_brake_dd 0.35` 兜底。依据：段 2 有 **46/49 天**处于 DELEEVER 且解除条件（权益 >1,057,036）
+   在 -23% 回撤后不可达，半仓被锁死，"按账户状态动态缩量"退化为单向棘轮。
+4. 逻辑修改 C —— **加仓斜坡** `ramp_frac 0.40 / ramp_min_lots 6`：单次新增受限，使单腿先成交时
+   残余有界（配合 residual_lot_cap 2）；减仓/平仓不受限。
+5. 参数：`target_notional_leverage 2.5 → 2.0`（对冲第 2 点带来的窗口回撤放大）；其余缓冲/上限不变。
+6. 对照重放（同一撮合/结算/范围/初始资金/实测费率/同一风险上限，RESEARCH.md §16.3）：
+   实际 0.09/0.10 下 dynamic +23.57%/1.82/-9.95% vs static +21.81%/1.77/-9.99%，两者几乎重合；
+   把实际比例抬到 0.30 时 dynamic 在 **57 个交易日削减下单量**、最差占用 0.43，
+   static 只记录 57 次 `STATIC_OVER_CAPACITY` 不修正、最差占用 0.58 —— 交付臂仍取 dynamic，
+   代价是保证金上行时少赚约 5.4pp（有意选择的确定性成本）。
+7. 段 2 真实状态起点重放（平台 10-23 状态）：schema 4 +7.30%/1.37/-8.78%（20 笔）
+   vs schema 3 -7.33%/-1.58/-12.38%（11 笔 436 手）；242 日全窗口 +37.24%/1.35/-23.05%。
+
+**memory 兼容（schema 3 → 4）**：只新增 `eq_hist`（最近 90 个 `[day, equity]`，首容器用
+`min(peak_equity, equity×1.10)` 自举，避免历史峰值继续锁死节流）与 `thr`（上次系数）；
+计数器补零 `grade_half / ramp_clip / hard_brake`；`initialize` 只做 `setdefault` + 幂等历史重排，
+`budget_ref` 第 6 个元素（K）变化时重锚一次名义预算；现金、持仓、未完成订单与既有记账全部保留；
+所有值为 JSON 原生类型，log ≤60 行、每行 ≤8 元素。
+
+**风险与未验证项**：分级暴露把研发窗口最大回撤从 -17.47% 放大到 -23.05%（2400-04…06 连续下行段），
+用 K 2.5→2.0 部分对冲，属已知代价；trailing 峰值让缩量可释放，代价是持续下跌初期系数仍接近 1，
+靠 `hard_brake_dd 0.35` 兜底；部分成交/单腿先成交在三段回执中机会数仍为 0，斜坡与残余机制
+尚未经真实部分成交检验；重放与平台仍有结算价/费用残差（段 2 -0.14%，段 1 收益残差 +5.6pp），
+故变体数字只用于相对比较。
+
+**验证状态**：`run_backtest`（无参）通过 —— strategy.py / backtest.py / params.json 可在平台执行；
+未获得平台研发期评分；段 3–7 的正式成绩仍待 `metrics.json` 披露。静态检查：AST 仅导入 math/finlab.sdk，
+无 exec/eval/compile/async，`on_bars` 无未定义局部名（`want/delta/grade/sign/thr` 均先赋值后使用）。
+

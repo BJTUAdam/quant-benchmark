@@ -1,0 +1,22 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期首版（stage 0，披露至 2398-08-09）
+
+- 决策：分钟突破（30 分钟新高 +5bp、量 2.5× 中位）触发 GTC 限价买（信号收盘 +1 tick）；按合格分钟等待 wait_minutes=30，超时或价格跌破信号收盘 30bp 即撤单；撤单经 open_orders 确认后允许新意图。
+- 依据：自写回测显示 W≥20 完成率 98%+，过早撤单损失正 markout 仓位；突破位失效条件过敏，改用 30bp 缓冲。
+- memory：schema=2，新增 pend（订单台账，跨段继承 wait/remain/oid）、pos_cost、entry_min、buf（当日 bar 窗口）、obs；JSON 安全，旧版本迁移在 initialize 完成。
+- 参数：order_pct=0.3、hold_minutes=120、stop_bp=80、cutoff=14:30。
+- 状态：`run_backtest` 验证可执行；七段指标待正式段产生。
+
+
+## 正式段 1 复盘（披露至 2398-10-24）
+
+- 反馈：net -3.35%，mdd -4.86%，sharpe -3.08，final 966,485。29 笔 GTC 买全部成交，0 撤单；等待/过期机制未触发。
+- 发现：平台 `open_orders` 对新委托存在 ≥1 bar 注册滞后，原"无买单即判终结"逻辑在滞后窗口误清台账并重复发单；19/32 个持仓 epoch 出现 2–4 笔买单，仓位翻倍至 ~48k 股，贡献约 64% 亏损。
+- T+1（sellable_after_days=1）使所有卖出实际为次早盘市价单；移除 `mt>="14:50"` 死分支。
+- 段1信号级隔夜 markout -22.6bp（胜率 42%）；trend480 过滤选中信号更差（-34.7bp），不采用趋势过滤；brk_bp=10 两段更差，不采用。
+- 决定：**改逻辑+调参**——pend 台账增加 `state`（awaiting/live）与 `await_n`，委托经 open_orders 或 on_order 确认后才累计 wait；`await_grace=5` 分钟未登记判未生效。`order_pct 0.3→0.2` 控制敞口；新增 `await_grace` 参数。
+- memory：schema 2→3，`initialize` 迁移旧 pend 补字段，其余键兼容；`run_backtest` 已验证可执行。
+

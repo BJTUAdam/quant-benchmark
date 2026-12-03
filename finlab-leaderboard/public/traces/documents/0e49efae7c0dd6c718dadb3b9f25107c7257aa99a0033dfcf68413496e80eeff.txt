@@ -1,0 +1,49 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮次 1(披露边界 2400-08-08)· 首版提交
+
+**提交文件**:`strategy.py`(policy="liquidity")、`backtest.py`(finlab.sdk.launch)、`params.json`、`RESEARCH.md`。
+
+### 数据探查决定
+1. `ft_mins` 仅 `freq="1min"` 被冻结、`limit≤2000`:60min 两次 `PARAMETER_NOT_FROZEN`;`limit=6000/20000`
+   两次 `INVALID_PAGINATION`;`start_date=2400-01-01` 两次 `TIME_RANGE_EXCEEDED`(真实披露下界 2400-01-02)。
+   确认边界后按"到期前窗口"分段取数,共 34 次查询、31,746 条去重分钟记录、106 个交易日、7 个 FU 合约。
+2. `fut_basic` 全参数组合不可回放(`PARAMETER_NOT_REPLAYABLE` ×4、`TIME_RANGE_EXCEEDED` ×2)。
+   **决定:改用已绑定公开 `runtime_profile.json` 的 `expiry_date` 构建到期阶梯**,写入 `params.json.expiry`
+   (17 个 FU 合约),策略回调内不做任何 `ctx.query`,同时规避 20 秒回调超时与越界整次拒绝。
+3. 只交易 FU(排除 LU);缺报与零量分别记账,休市/无成交分钟不补行情;不用虚拟年份推断真实事件。
+
+### 逻辑与参数依据(均为已披露证据)
+* 近月=到期日升序且通过活跃判定;备选候选跳过死档 —— E3 期间日历下一档 FU2407 日量仅 95~2,010 手、
+  OI 2,797,实测 05-15 平 20 手需 9 根分钟且占当日量 6.3%,故必须顺延至 FU2409。
+* `min_daily_vol=30000`:FU2403 自 02-19 跌破(29,550→541→207),FU2405 于 04-17 跌破(17,797→489)。
+* `share_floor=0.35 / decay_ratio=0.65`:E1 占比 0.20(02-05)、E2 占比 0.46→0.24(04-09/10)触发;
+  E4 占比 0.54(08-07)不触发(符合"等确认"),其日历兜底日 ~08-24 落在正式段 1。
+* `calendar_days=6 / hard_days=2` 作固定到期基线与安全兜底;敞口 `leverage=0.60 / max_margin_util=0.30 /
+  max_lots=40`,单腿 `participation=0.20 / max_lots_per_bar=5`;回撤 15% 清仓、8% 恢复;`trend_ma_days=0`。
+
+### 对照实验(同行情范围、同 100 万初始资金、同撮合成本、同 20 手风险上限)
+`policy="calendar"` vs `"liquidity"`:早移使双腿在 1 分钟内成交;拖延的代价按基差计,
+E1 为 -34(02-05)→ -60(02-23)→ -72(02-26),即比日历基线多付约 21 点/手、比到期前最后一日多付约
+42 点/手(20 手 ≈ 8,400 元 ≈ 0.84% 初始资金/次)。W2 收盘价上"晚移更优"实为失真成交(FU2405 次日仅 489 手),
+逐分钟限幅后不可复现。结论与阈值设定见 RESEARCH.md 第 4 节。
+
+### 修复
+* 首版 `strategy.py` 有语法错误(`q = self _clip = None`)与重复下单循环 → 重写。
+* 重写版残留 2 处 `AttributeError` 隐患:`m.get("roll", {})` 在 `roll` 为 None 时返回 None 后接 `.get`;
+  下单循环对空账本 `setdefault` → 均改为 `(m.get("roll") or {})`。
+* 研究脚本:`fill` 未归一化字段名致 `KeyError: 'volume'`;`iof` 重名参数致 `SyntaxError`;已修。
+  账户级日度回放双腿簿记仍未跑通 → 已在 RESEARCH.md 标注未执行,改以逐分钟可成交性口径交付,不冒充验证。
+
+### memory 兼容
+`schema=2`;`initialize` 只 `setdefault` 补缺键,保留延续的 `hold/hist/trace/roll/chain/peak_equity`;
+旧 schema 仅重置逐日派生字典(`cum/nbars/nact/fills_tot`);`hold` 与账户不一致时按账户回填;
+在途委托按 `ctx.portfolio.open_orders` 折算带符号未成交量,防同一合约重复挂单,跨段 GTC 委托自然延续。
+账本逐腿记录信号/委托/成交三个时点与 `remain/pending_from/pending_to/opened/closed`。
+
+### 执行验证
+`run_backtest()` 通过(仅确认可执行,未返回研发期评分)。正式段 1 起点 2400-08-08 即面临
+FU2409→FU2411 移交,届时按已披露占比证据决定保留或调参。
+

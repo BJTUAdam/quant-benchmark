@@ -1,0 +1,26 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 第 1 轮 · 首版交付（研发期，段 0，虚拟时间 2400-01-02~2400-10-09）
+
+### 依据的已披露证据
+- `daily`/`adj_factor`/`stk_limit` 各 183 根日线（2400-01-02~2400-10-09，披露区间 `[2400-01-02, 2400-10-10)`），`trade_cal`(SZSE) 183 个交易日与 bar 一一对应，`index_daily`(000300.SH) 作基准。
+- 首次查询使用显式 `start_date=24000101/end_date=24001009` 返回 `TIME_RANGE_EXCEEDED`（`FINLAB_TIME_RANGE_EXCEEDED`）；随后改为**不带日期**的契约内查询（服务端只返回当前有效范围）后成功，未再出现越界。研究记录已按此口径说明。
+- 冲击样本：−2.0%/1.25× 阈值为 7 次（04-08、06-11、06-13、08-26、08-28、09-13、10-09）；样本过小，阈值刻意保持最宽档，不做过拟合收紧。
+- 公司行为：`adj_factor` 于 2400-07-12 变化（18.415→19.0986）；信号用复权收益，撮合/记账用原始价。
+
+### 本轮决定
+- 从空仓模板改为事件驱动均值回复策略：价量冲击建事件 → 同簇创新低则合并加仓、未创新低或预算满则重复参与不加资金 → 恢复目标减半止盈 → 趋势跟踪/MA10 失效/事件级止损/持有期限退出 → 冷却 5 日。
+- 参数（`params.json`，全部 JSON 有限数值）：`shock_ret=-0.02`、`vol_ratio=1.25`、`merge_gap=5`、`new_low_tol=0.005`、`rec_frac=0.5`、`stop_pct=0.06`、`max_hold=12`、`run_extra=10`、`trail=0.06`、`base_frac=0.30`、`add_frac=0.10`、`event_cap=0.50`、`gross_cap=0.70`、`max_events=2`、`max_legs=3`、`cooldown=5`、`entry_expiry=2`。
+- 同窗口同成本对照：事件策略 +5.18%/夏普1.15/MDD3.35% vs 买入持有 +8.59%/0.49/31.57% vs 指数 +16.82%/1.10/14.41%（研究镜像口径，非平台结果）。参数族 9 组扫描无符号翻转。
+
+### 执行的检查
+- `run_backtest`（不带参数）返回 `execution_verified=true`。
+- 研究脚本两次 `LOCAL_COMMAND_FAILED`：一次为残留未定义变量 `ledger`，一次为 diag 映射缺 `"TRIM"` 键，均为研究代码笔误，已修复；另有一次研究沙箱拒绝导入策略文件做评估（`run_research` 只允许数据分析），改为"镜像决策顺序的自写回测器 + 平台执行验证"两条独立路径。
+- 代码审查后修掉三处执行期风险：止损与新开/加仓同日冲突（增加 `ENTRY_BLOCKED`）、无对应 intent 的孤儿成交改为归属最近活动腿并留痕、`available_positions` 缺字段时回退为持仓以免库存永久锁定。
+
+### memory 结构（schema=1）
+新增键：`bar_seq, hist(≤130 根), events, lots, pending(intent 队列), next_event_id/next_leg_id/next_intent_id, cooldown_until_seq, fill_queue, orders(≤24), diag, log(≤100), case(≤60 步), cases(≤12), snap, last_bar_date`。
+全部为 JSON 安全类型（int/float/str/bool/list/dict/None，无 NaN/Inf），`initialize` 只 `setdefault`，不覆盖既有状态，可跨段延续现金/持仓/未完成订单/事件台账。
+

@@ -1,0 +1,12 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版 (当前提交)
+- 新逻辑：分钟收盘突破过去 200 根 bar 高点 + 量>3×前15根均量 → `plan_add` 买入 equity×0.6；持仓低触 −1.2% 或尾盘前 → `plan_exit` 卖全部可卖。
+- 双队列 + 在途单去重；`entry_price` 由 on_trade 校正；当日锁定量由 `positions−available_positions` 隐含管理；T+1 由平台执行。
+- memory schema v1：`bars`(≤620根)、`plan_add`/`plan_exit` 队列、当日计数、`last_exit_idx`、环形 `log`(≤40)。initialize 仅 setdefault，兼容后续段恢复。
+- 依据：研发期 145 日数据显示单票整体下跌(买入持有−26%)，200–220 分钟级放量突破显著优于短周期；本地复现净收益≈+5%且邻域稳健。
+- params.json 新增全部策略参数（无历史参数需迁移）。已通过平台 run_backtest 执行验证。
+

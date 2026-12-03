@@ -1,0 +1,42 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1 — FUT2Y-023 首版交付（研发期，2400-01-02 … 2400-08-07）
+
+**数据可见性修正（依据工具错误码）**
+- `fut_basic` 传 `fut_code` / `fut_type` → `FINLAB_PARAMETER_NOT_REPLAYABLE`：改为只用 `limit`（本 episode
+  白名单实际只接受 limit/offset），拿到 19 个已挂牌合约 FU2402…FU2508，`delist_date` 与 `fut_daily`
+  末次交易日逐一对齐。
+- `fut_daily` 传 `start_date=24000101` → `FINLAB_TIME_RANGE_EXCEEDED`：披露下界实为 2400-01-02
+  （`meta.disclosure_range=[2400-01-02, 2400-08-08)`）。改为 24000102/24000501 两段面板查询，
+  共 1733 行、`has_more=false`。越界一律重查而非当空表。
+- `run_research` 的 `data/` 只读（`OSError` 写入失败）：改为不落盘，每轮从 `data/query_*.json` 重建。
+
+**研究结论修正**
+- 首版连续合约用加法回接，且把调整量错记成换月日跨合约基差（72~300 点），注入假跳空，
+  使“均值回归”看似 +24%/夏普 2.25。事件研究（收盘决策→次日开盘成交）证明其前向收益为负
+  （MR k10 z1.5 h1..h5 = -0.86/-0.70/-0.52/-0.51/-0.60%）。
+- 改用收益连乘后假跳空降至 +0.167%/+1.270%；最终**完全不做回接**，信号与盈亏都基于所持合约
+  自身真实价格，展期收益由真实“平近开远”成交价产生。
+- 自建研究回测（独立于平台评测器）修正两处记账错误：重复扣费（`fee/1e-4*1e-4` 把整个名义本金
+  当手续费）、`continue` 前未落 `sym/vpx` 导致持仓无符号。
+
+**本轮决定**
+- 逻辑：FU 单腿方向组合。选腿 = 剔除距绑定到期日 <24 日历日 + 20 日均成交量最高 + 1.15 滞回；
+  方向 = 10 日与 30 日动量同向才开仓，分歧空仓（双周期投票以削平单周期在 145 天上的尖峰）。
+- 参数：`budget_mode=dynamic`、`target_notional_leverage=3.0`、`margin_buffer=0.20`、
+  `deleever_drawdown=0.30/factor=0.5`、`max_lots=120`、`residual_lot_cap=2`、`participation=0.05`。
+- 本题对照（同一撮合/结算/行情/初始资金/风险上限）：K=3 正常与保证金上调场景下 static 与 dynamic
+  完全一致（约束不触发）；信号反向压力场景 static 出现 15 个保证金超限日、回撤 -61.09%，
+  dynamic 超限日 0、回撤 -49.75%，代价是已实现亏损多约 4.5pp。故正式期沿用 **dynamic**。
+  容量吃紧对照（K=5/buffer 0.10）给出 160→144/146 手的资金受限决策记录，见 RESEARCH.md §6。
+- 静态参数来源注明：`runtime_profile.json` instruments 的 `margin_ratio/expiry_date/multiplier`
+  原样写入 `params.json`；缺失合约退回表内最大比例（低估比例才是越界方向）。
+
+**memory 兼容**：顶层 dict，`schema=2`，只 `setdefault` 新增键（history/budget/budget_ref/held/
+roll_pending/peak_equity/log/rolls/seeded/counters），不清空任何随段延续状态；所有值为 JSON 原生类型。
+
+**验证状态**：`run_backtest`（无参）通过 = 三个执行文件可在平台运行；未获得平台研发期评分。
+正式 7 段的扣费净收益/年化夏普/最大回撤待各段披露后由 `metrics.json` 报告。
+

@@ -1,0 +1,24 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发首版（当前研发可见边界 2398-08-10 之前；正式 7 段尚未披露/未运行）
+
+新增/更新交付文件（本轮）：
+- strategy.py：分钟突破→探测仓→观察回踩→二次加仓许可/确认失效→出场 状态机（finlab.strategy.v2）。one_shot 与 two_step 共享总风险上限 target_frac=0.25，params.mode 切换。净单模型；委托 tif=DAY；买卖数量以 available_positions/实际持仓为准（T+1、部分成交兼容）；memory 仅 setdefault 补齐、schema=1、不清空账户延续；新增“段间有持仓但无上下文→risk-off 减仓”稳健分支。
+- params.json：写入可解释默认值（lookback_break=60, vol_mult=1.5, buffer_frac=0.002, probe_frac=0.40, k_wait_bars=90, dip_frac=0.001, stop_frac=0.008, tp_frac=0.02, max_hold_days=2, trend_ma_len=0, mode=two_step）。
+- backtest.py：保持 launch("strategy.py","params.json") 入口不变。
+- RESEARCH.md：数据/可见性、required_checks、对照与事件研究、本题核对记录、执行障碍、七段报告状态与局限。
+
+依据的已披露证据：
+- 仅经 query_data→stk_mins 分页取回连续 18,000 根/75 交易日（2398-04-21→2398-08-09），披露范围 [2398-01-04,2398-08-10)，visible_until=2398-08-09。
+- 越界修复：limit=12000 触发 FINLAB_INVALID_PAGINATION → 改 3000/页+offset；无 TIME_RANGE_EXCEEDED。
+- 自研 NextOpen+T+1 回测（相同资金 1,000,000/成本/风险上限）对照：one_shot 净+0.86%/Sharpe0.63/maxDD-1.95% vs two_step 净-0.86%/Sharpe-0.91/maxDD-1.64%（32 笔）；36 组网格中 two_step 最大回撤恒≤one_shot。本下跌窗口多头突破近乎无正边际（次开≈+1bp、+1日≈-44bp、+2日≈-97bp）且 T+1 锁定当日卖出，故分步以更低回撤/更低占用为取舍而非更高净收益。核对记录：2398-04-28 09:41 确认加仓样本、2398-05-12 13:01 确认失效样本（承诺 6,800 vs 计划 17,000，亏损约减半）。
+
+执行验证：run_backtest 两次通过（含新增 risk-off 分支后），execution_verified=true；平台研究期评分未披露。
+
+未执行/待办（不谎报）：正式段 1-7 未运行，无平台 orders.csv/trades.csv 逐笔 ID 关联，RESEARCH 第 4 节为自研仿真；涨跌停逐日拒单、公司行为记账、更高周期择时未实现。七段连续账户扣费净收益/年化 Sharpe/最大回撤待各段成功后由 metrics.json/equity.csv 回填 RESEARCH 第 7 节。
+
+段间决策占位：趋势向好沿用 two_step；若某段持续下跌且分步净收益明显劣化，依该段已披露证据在段间调 vol_mult/buffer/tp/max_hold_days 或切 mode，并在此登记所用证据与 memory 兼容性。
+

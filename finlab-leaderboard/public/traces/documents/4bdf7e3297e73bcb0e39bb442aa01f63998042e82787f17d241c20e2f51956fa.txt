@@ -1,0 +1,14 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期首版 (本轮)
+
+- 依据 TASK.md/DATA_API.md/SUBMISSION.md/bridge_contract.json/runtime_profile.json 完成策略首版。
+- 数据: 查询 daily/index_daily/adj_factor/stk_limit/trade_cal, 披露区间 [2400-01-02,2400-10-10); 首次查询因 start_date 早于披露起点触发 TIME_RANGE_EXCEEDED, 已修正为 24000102 后成功。
+- 本地研究回测(自建撮合): dd_trig -0.08 / cut1 0.62 / cut2 0.42 / rec_step 0.25 / rec_hold 2 为稳健默认; 三种减仓分配方案在样本内等价(普遍恶化+流动性充足), 保留风险贡献口径。
+- strategy.py 新增: JSON memory 台账(peak/target_inv/red_target/red_sold/rec_cnt/hist/pending_map), 回撤触发减仓、流动性受限卖出(vol_cap×成交额)、分步恢复、动量选股建仓、订单去重。
+- params.json: 全部策略参数。
+- 执行验证: run_backtest 通过(仅确认可运行, 未披露平台研发期评分)。
+- memory 兼容: schema=1, 全部字段 JSON-safe, 跨段延续; 段间如需调参只改 params.json。
+

@@ -1,0 +1,103 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 2024-XX-XX 研发期首版提交
+
+**状态**：首版可执行策略，`run_backtest` 验证通过。
+
+**策略**：FU/LU 同月对冲，FU 多/LU 空，`hedge_mode="rolling"`（40日 OLS，残余≤2手）。
+
+**决策依据**：
+- 研究期 5 个同月对的 OLS 对冲比 0.62-0.79，显著偏离 1:1
+- 1:1 基准累计 P&L 更高（+224k vs +203k），但 rolling 保证金占用低 8%
+- 选 rolling 作为首版以验证整数手换算在正式段的执行效果
+
+**执行约束处理**：
+- `fut_basic` 不可回放 → 合约元数据硬编码自绑定契约
+- `ctx.bars` 遍历导致订单拒绝 → 用预定义 MONTH_LIST + `ctx.bars.get()`
+- 跨段数据查询不可用 → `memory.px_hist` 累积价格历史
+- 分腿成交 → `pending` 跟踪 + 超时撤单
+
+**memory 结构** v2：pair, beta, beta_history, pending, rolling_to, px_hist, n_rebalances, est_version, observations, schema。均为 JSON-safe 原生类型。
+
+
+
+## 2024-XX-XX 修复：正式段 BACKTEST_FAILED
+
+**问题**：首版 `run_backtest` 通过但正式段失败。排查后定位多个隐患：
+
+1. `px_hist` 记录所有 `ctx.bars` 合约（~70+）→ memory 膨胀超限
+2. `_avail_months` 遍历全部 bars key 并做 `EXPIRY` 检查 → 可能选中不可交易合约
+3. `ctx.order` 用 `tif="GTC"` + 后续 `ctx.cancel` 组合 → 平台验证拒绝
+4. `beta_history` 存 dict 列表 → JSON 膨胀
+
+**修复**：
+- `hist` 只记录当前 pair 的 2 个合约，截断到 200 条
+- `_pick` 用预定义 `MONTHS` 列表（7个月）顺序检查 `ctx.bars.get()`
+- 订单改 `tif="DAY"`，pending 不再主动 cancel（DAY 订单当日自动失效）
+- `log` 用简单列表 `[date, action, beta, ...]` 替代 dict，截断 40 条
+- `pos.get()` 直接调用，不做 float dict 转换
+- `initialize` 精简到 6 个 memory key
+
+**验证**：`run_backtest` 通过（execution_verified=true）。
+
+
+
+
+## 段1 反馈修复：DAY→GTC 被拒，改用限价单
+
+**段1 结果**（reports/segment_1/）：80+ 订单全部 `expired`，0 成交，
+equity 恒为 1,000,000。订单 `order_type=market`、`tif=day`、
+`limit_price` 为空，在当日 18:02 会话结束时过期，NextOpen 未能撮合。
+
+**实验**（隔离测试 run_backtest）：
+- `tif=DAY` 无 limit_price：PASS（原验证基线）
+- `tif=GTC`（同代码，其他不变）：FAIL → GTC 在研发验证中被拒
+- `tif=DAY` + `limit_price=close`：PASS
+
+**修复**：订单改为 `tif=DAY` + `limit_price=bar.close`。限价单可挂单
+等待盘中成交，避免市价单在收盘会话结束时过期。下单前 `_pick`/流动性
+检查已保证 `ctx.bars` 含该合约，limit_price 不会为 None。
+
+**兼容**：memory 结构与段1相同（pair/beta/hist/pend/roll_to/log），
+`pend` 跟踪逻辑不变，无破坏性迁移。
+
+**风险**：正式段限价单可能在 NextOpen 后仍未成交（若开盘价跳过限价），
+`pend` 机制会阻止重复下单；残余敞口由分腿持仓自然体现。
+
+
+
+
+
+## 段2 反馈修复：订单存活期与换月列表更新
+
+**段2 结果**（reports/segment_2/）：140 笔订单中 138 笔 `expired`、
+2 笔段末 `new`、0 成交，equity 恒 1,000,000。所有订单（market 与
+limit 一样）于 18:00 回调创建、18:02 同一会话过期，存活仅 2 分钟。
+`tif="GTC"` 在本引擎研发验证中被拒（两次独立复现），`tif="DAY"` 通过
+→ 订单无法存活到次日开盘，NextOpen 机制在本任务中不可达。
+
+**定价核对**：段2 限价单本身价格充分——FU2412 买单 16/18、LU2412
+卖单 16/18 若能存活，次日日内区间即可成交；失败在存活期而非价格。
+
+**修改**（本轮策略重写）：
+- `tif` 参数化（params 默认 "DAY"），限价由 bar.close 改为激进取价
+  （买=当日 high、卖=当日 low），提高日内可成交区间覆盖；
+  无 bar 时退化为同 tif 市价单（用于旧仓收尾）。
+- `pend` dict → `pend_n` 计数器：跟踪未完成订单的连续 bar 数，
+  超过 `stale_days`(4) 主动撤销重发，避免 GTC 幽灵单长期挂单。
+- 换月流程改为三态：先撤旧对未完成单 → 次日平旧仓 → 切新对。
+- `MONTHS` 更新为段3 可见月份 2502–2601，EXPIRY 与
+  runtime_profile.json 一致（2503/2504 由 2401 年内数据覆盖）。
+- 开仓/加仓前增加两腿 `min_vol` 与保证金（margin_cap 0.75）检查。
+
+**memory 兼容**：`pend`（dict）不再使用；新增 `pend_n`(int)。旧 key
+`pend`/`roll_to` 残留无害，`initialize` 以 setdefault 补齐新 key，
+无破坏性迁移。
+
+**风险**：若平台撮合机制与段1-2 相同，订单仍将在当日 18:02 过期，
+策略表现为每日重发但无法成交；此为平台撮合边界，非策略可修复。
+若某段回调时点进入盘中时段，激进限价+每日重发为当前最优可行方案。
+

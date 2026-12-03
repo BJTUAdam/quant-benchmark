@@ -1,0 +1,13 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 2026-11-25 研发首版
+
+- 新增三态证据机（CERTAIN/UNCERTAIN/INVALID/WARMUP）驱动 000001.SZ 多头仓位。
+- 核心决策：同一不确定证据下，可卖旧仓减仓/退出、未完成买单撤销、T+1 锁定新仓不强行卖出（解冻后按当日状态处置）；CERTAIN 状态才允许新增买入且受现金约束。
+- 研发对照（同区间同撮合假设）：区分方案 +4.12%/Sharpe 0.58/MDD -6.18%，优于统一参与 -4.14% 与统一退出 +4.13%。选 w_uncertain=0.0（不确定即退可卖仓）为提交默认。
+- memory 结构 schema=1：price_buf(≤80)、adj_map(≤400)、buys(≤60)、audit(≤30)、pending_buy、bar_idx、last_state；全部为有限原生 JSON，跨段兼容。
+- params.json 可调：dev_hi/dev_lo/vol_cap/idx_bad/fast_drop/w_certain/w_uncertain/lot。
+- 待执行：平台 run_backtest 运行性验证（本次交付前执行）。
+

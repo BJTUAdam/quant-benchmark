@@ -1,0 +1,251 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## R0（研发期首版，提交于正式段 1 [2400-08-08, 2400-10-24) 之前）
+
+- 数据：fut_daily 按 ts_code+end_date 拉取 FU2402..FU2502 全已披露历史（13 查询）
+  加 trade_date 全板快照 1 次（request_id b11ff55263fe4273b5e25f18d0143f08）。
+  fut_basic 端点不可用：exchange/fut_code 组合 3 次返回
+  FINLAB_PARAMETER_NOT_REPLAYABLE，ts_code 形式 3 次返回
+  FINLAB_UNCLASSIFIED_FIELD；放弃该端点，最后交易日采用公开
+  runtime_profile.expiry_date，并用 FU2402..2405 实际最后行情行==expiry_date
+  验证对齐（FU2406/2407/2408 末端缺行，标注部分对齐）。
+- 研究对照（相同行情范围/初始资金 1,000,000/绑定零成本/同风险上限，
+  run_local_backtest 事件回放，NextOpen、缺行零量顺延）：
+  固定倒数 fs=10：+46,100，夏普 1.89，最大回撤 −17,600（移仓 0207→0221、
+  0416→0422）；流动性条件换月 hybrid（OI 交叉、硬截止 cd≤10）：+21,900，
+  夏普 0.94，最大回撤 −17,600（0119→0125、0328→0403、0731→0806）；
+  迟移参考 fs=5：−6,500，最大回撤 −102,500（近月末缺行+摆动尾部）。
+  详见 RESEARCH §3/§4 移仓全程核对记录。
+- strategy.py 首版：OI 前 6 中选 30–90 自然日跨度配对；carry 方向+5 日价差动量
+  同向入场；N=40、chunk=10 分批建/平；hybrid 移仓（OI 交叉触发 + cd≤10 硬截止 +
+  cd≤6 或连续 2 日缺行 data_gone 兜底）；换月先撤冲突旧委托、分批平仓，按实际
+  持仓确认旧配对全平后才准入新组；实现未配对残余>2 手停开新组并修复
+  （补对侧，3 次失败改平 excess）；每回调 ≤3 次查询（1 快照 + 配对种子 2）。
+- params.json：scheme=hybrid, N=40, chunk=10, fixed_start=10, liq_fallback=6,
+  minobs=8, mom_n=5, oi_floor=8000, gap 30–90, cash_budget=0.35, residual_cap=2。
+- memory schema=1（cal/lastseen/lastpx/spread/held/blocked/stance/rolls/
+  obstacles/trade_trace/order_trace/seeded/repair_streak），全部有限 JSON、
+  带截断，跨七段延续；后续维护须兼容 held/blocked/rolls 与未完成 GTC 单。
+- 正式段 1–7：未执行。段末依据披露行情与订单回执决定保留、调参
+  （可在 fixed/hybrid 间切换 scheme）或改逻辑，并续记本文件。
+
+
+- 执行验证：run_backtest（不带参数）通过，execution_verified=true（evaluation 1/40）。
+  加固点：同回调撤单后立即重挂平仓单（open_syms 剔除已撤符号）、close/None 价防御、
+  side 大小写归一、加仓前按可用资金复核预算。
+- 当前提交：scheme=hybrid。段 1 首个交易日预期行为：快照选对 (FU2411,FU2501)，
+  种子价差历史≥8 后按 carry+动量准入；OI 交叉（2501≥2411）或 cd≤10 启动移仓。
+
+
+## R1（正式段 1 反馈后，段 2 [2400-10-24, …) 之前）
+
+- 使用证据：`reports/segment_1/`（metrics/equity/orders/trades）+ 扩展披露范围
+  [2400-01-02, 2400-10-24)（本轮 11 次 fut_daily 查询，全板快照 request_id
+  233d9d06495c4269bbc8a6f1b9c626a7）。fut_basic 在 stage 1 复测仍不可用
+  （ts_code→FINLAB_UNCLASSIFIED_FIELD；exchange+fut_code→
+  FINLAB_PARAMETER_NOT_REPLAYABLE）→ 最后交易日仍取公开
+  runtime_profile.expiry_date，新增 FU2409 对齐证据（最后行 24000830==expiry）与
+  FU2410 末端缺行证据（最后行 24000926 < expiry 24000930）。
+- 段 1 结果：+1,464.01（+0.1464%）、日收益年化夏普 0.193、最大回撤 −2.0845%；
+  段末持仓 FU2501 +25 / FU2503 −25、cash 863,044.01、margin_used 138,420、无未完成
+  订单。移仓全程（含订单/成交 ID 与 2400-10-08 涨停单边事件）写入 RESEARCH §4.1。
+- 改逻辑(1) 移仓方案 hybrid → fixed（cd≤10 启动，最迟硬截止）：段 1 实证 liq_cross 在
+  真实 cd=13 触发退出，退出后 FU2411/FU2501 价差由 52 扩至 450；同口径重放全窗口
+  hybrid +14,093（夏普 0.67）vs fixed cd=10 +36,451（夏普 1.57），近 54 日窗口
+  hybrid −825 vs fixed +8,200。流动性条件降级为只允许提前的安全触发
+  （近月 5 日均量 <8,000 手且 cd≤14；连续 2 日缺行 data_gone）。fs=8 全窗口更高但实际
+  清完时真实 cd≈1 且回撤 −2.29%，fs=12 近段较差 → 维持题面 cd=10。
+- 改逻辑(2) 倒数估计：工作日外推 → 观察交易日历密度比值，取 min(ratio, 工作日)。
+  工作日外推在长假段高估剩余交易日（重放中 fixed 实际在真实 cd≈4 才启动，违反
+  “最迟 cd=10 启动”）；ratio 估计在 4 个周期于真实 cd 8/11/11/6 启动、清完后余 ≥3 日。
+- 改逻辑(3) 退出下单 matched + escalate（每腿量 ≤ 另一腿持仓；cd≤8 取余量一半、
+  cd≤6 全量），并新增孤儿委托撤销、无人管理持仓减仓且停开新组、cp 腿刚被撤单时
+  当回合不重挂。依据段 1：旧 per-leg 量在 10-08 造成 10 手单边空头
+  （order 43c5018d 撤单 0 成交 / 3f74a128 全额成交）并出现 position_effect=open 的
+  多余 3 手买单；新规则重放全窗口 +70,352、夏普 2.72、最大回撤 −1.66%、
+  最大实现残差 0 手，费用压至 0.002/腿仍 +30,572（夏普 1.30）。
+- 调参：N 40 → 28（chunk 10 不变），新增 cd_force=8、cd_force2=6、liq_arm=14、
+  liq_vol_floor=8000、miss_max=2、cd_conservative=1.0；入场规则（sign(spread)+5 日
+  动量同向、cd>fixed_start+2 准入）、cash_budget=0.35、residual_cap=2、gap 30–90、
+  oi_floor=8000 保持不变——入场 cd 门（≤32/28/25/20）重放劣化至 +19.5k~+27.2k，
+  价差止损 40 点损失 41,903、80/120/200 点从不触发，故不引入。
+- memory 兼容：schema 1 → 2，仅新增 vols（每合约最近 8 日量）与 miss（连续缺行计数）
+  两个字典并按日历截断；held/blocked/rolls/spread/seeded/cal/lastseen/lastpx/
+  obstacles/stance/target/repair_streak 全部沿用原含义，rolls 新增 day_no/sessions
+  字段，旧记录缺字段按 0 处理，不重置不删除；段 1 延续的账户与持仓在新参数下不会
+  被误加仓（cash_lots≈24 < 现持仓 25），仅在 est_cd≤10（约 2400-12-16）进入退出。
+- 执行验证：改动 strategy.py 与 params.json 后各执行一次不带参数的 run_backtest，
+  均通过（evaluation 2/40，execution_verified=true）。段 2–7 待平台执行后回填 RESEARCH §6。
+
+
+## R2（正式段 2 反馈后，段 3 [2401-01-02, …) 之前）
+
+- 决定：**保留 v2 全部执行文件（strategy.py / backtest.py / params.json 不变）**，
+  不产生新的执行验证需求（execution_verified 维持既有通过记录）。
+- 使用证据：`reports/segment_2/`（metrics/equity/orders/trades，段内 +31,551.55、
+  段内夏普 2.053、段内回撤 −1.323%、累计 +3.30%）+ 披露范围扩展至
+  [2400-01-02, 2401-01-02)（本轮 6 次 fut_daily 查询：24010101 空快照
+  `996bbdd3…`、24001231 全板 `93255405…`、FU2503/2505/2507/2501 历史
+  `query_02_003/004/005/006`，TIME_RANGE_EXCEEDED 0 次）。fut_basic 未再尝试
+  （R0/R1 各 3 次同类失败）。新增对齐证据：FU2501 最后行情行 24001231 ==
+  expiry_date（倒数基线可验证）；2401-01-01 无行（非交易日）。
+- 段 2 移仓全程核对（RESEARCH §4.3，含订单/成交 ID）：12-16 deadline_cd10 启动
+  （真实倒数第 11，满足“最迟倒数第 10”且余 1 session）、matched 10/10/5 三
+  session 于 12-19 确认旧配对两腿归零，同一回调准入 (2503,2505)，段末 +25/−25；
+  全程 0 撤单、0 部分成交、0 单边残余、0 data_gone——v2 的新增规则按设计工作。
+- 对照重放（PIT 修正：spread 历史按当日截断、触发日当回合下退出 chunk、清仓确认
+  与准入同回调）：段 2 窗口 fs=10 +21,849（时点/手数与平台完全一致，重放净值
+  低 ~9.7k 源于成交模型近似）；fs=8 更高(+35,903)但触发日 12-19=真实倒数第 8，
+  违反题面“最迟倒数第 10 启动”→ 不采；fs=12 +14,936（过早放弃扩张段）；
+  hybrid +2,685（liq_cross 再次在真实倒数 ~25 提前离场）→ 维持 fixed。
+  全窗口 fresh（2400-01-02 起）fs=10 +80,529、夏普 1.90、回撤 −1.72%、5 次移仓
+  全部 deadline 合规。
+- 未采纳的逻辑候选及理由：入场 alt-pair（清仓后旧近腿 OI 仍居首时跳过 cd 门取
+  次优对）——重放差异 0，且“清仓后延迟入场 5 session”代理实验 +2,323（空窗在本
+  窗口非负成本）→ 记为观察项（RESEARCH §7），若段 3 实测空窗 >5 session 且动量
+  门持续拒绝，再引入并跑对照。
+- 参数复核：N=28/chunk=10/fixed_start=10/cd_force=8/cd_force2=6/liq_arm=14/
+  liq_vol_floor=8000/miss_max=2/cash_budget=0.35/residual_cap=2/
+  cd_conservative=1.0 全部保留；段 2 末 cash_lots≈25 ≥ 现持仓 25 → 段 3 初不会
+  误加仓；FU2503 预计触发 ~2401-02-13（密度 0.664）。
+- memory：schema 2 不动，held=(FU2503,FU2505)/rolls/blocked 语义延续，账户、
+  持仓与未完成订单（当前无）随段延续，向后兼容。
+- RESEARCH.md：§1/§2/§3/§5/§6/§7 回填段 2 实况与扩展重放，§4.3 新增本题核对
+  记录（合约日期、倒数表、订单/成交 ID、旧仓平到目标量与新组准入先后）。
+
+
+
+## R4（正式段 3 反馈后，段 4 [2401-03-19, …) 之前）
+
+- 决定：**保留 v2 的移仓与入场逻辑与全部触发参数**（scheme=fixed、fixed_start=10、
+  cd_force=8、cd_force2=6、liq_arm=14、liq_vol_floor=8000、miss_max=2、minobs=8、
+  mom_n=5、oi_floor=8000、gap 30–90、residual_cap=2、cd_conservative=1.0、chunk=10）；
+  **调参**：N 28→34、cash_budget 0.35→0.45；**改逻辑仅诊断部分**：新增空窗归因日志
+  （`gate:<reason>` / `gate_end:<reason>`）与 `oi_top` 参数化，决策分支未动。
+- 使用证据：`reports/segment_3/`（metrics/equity/orders/trades：段内 +55,288.95 = +5.352%、
+  段内夏普 5.262、段内回撤 −0.799%、累计 +8.8305% / 夏普 2.4409 / 回撤 −2.0845% /
+  final_equity 1,088,304.51）+ 披露范围扩至 [2400-01-02, 2401-03-19)。本轮 6 次 fut_daily
+  查询（24010318 全板 `1e02ec9c895b4ab68f63150b97b21b82`、FU2505 `query_03_002`、
+  FU2507 `query_03_003`、FU2503 `d67f437d3ffc4aef9ffa489341c01d10`、
+  FU2509 `c66afe927b624f4c9fcf99fa99cc3b2b`、FU2508 `query_03_006`），
+  TIME_RANGE_EXCEEDED 0 次；fut_basic 未再尝试（R0/R1 各 3 次同类失败）。
+  新增对齐证据：FU2503 最后行情行 24010228 == expiry_date。
+- 段 3 核对（RESEARCH §4.4，含订单/成交 ID）：02-12 deadline_cd10 启动（真实倒数第 12，
+  比题面“最迟倒数第 10”早 2 session）、matched 10/10/5 三 session 于 02-17 确认旧配对
+  两腿归零（实现 267/308/323，加权 294.6 vs 开仓 73.2）、旧仓平到目标量之后才在 03-07
+  准入新组 (2505,2507)（89/75/82，段末 +27/−27）；0 撤单、0 部分成交、0 单边残余、
+  0 data_gone、0 涨停单边。**倒数日历更正**：02-15/16 非交易日 ⇒ cd10=02-14、cd9=02-17
+  （R3 曾写 cd1=02-27 ⇒ cd10=02-16，已作废）。
+- **更正 R3 的空窗判断并关闭观察项**：段 3 的 15 个零保证金 session（02-17..03-07）
+  经逐 session PIT 重放归因，候选配对已是 (2505,2507)、est_cd=47→36，**从未进 cd 门**；
+  拦下入场的是 5 日动量门，而该价差同期由 129 压到 67 → 等待是保护性的（若 02-18 立即
+  准入 10/10/7，均值 120.6，到 03-18 需记 −13,932，实盘仅 −3,510，净省 ≈ +10,400）。
+  同窗口 alt_entry 变体与基线**逐项完全相同**（该分支 0 次触发）→ alt 入场/提前入场一律
+  不采纳，R2/R3 的假设作废。动量门本身保留：关掉它全窗口 −11.3k、段 3 −0.9pp。
+- 对照重放（相同行情范围/初始资金/成本/风险上限，先做保真度校准：段 3 时点与手数与平台
+  全对，段内收益 5.31% vs 平台 5.35%）：fs=12 +147,240、fs=11 +173,120、fs=10 +183,730、
+  fs=9 +196,070（est 触发落到真实 cd≈10 或更晚，违反“最迟倒数第 10 日启动”→ 不采）；
+  mom_n=3 +190,230（仅靠 2411 一个周期的 −3.6 点入场差，样本 1 例 → 不改）、mom_n=8
+  +171,170、mom_thr10/25 +158,560/+144,200、confirm2 +186,960、chunk7 +186,290、
+  chunk14 +182,160、cd_conservative0.9 +171,670、oi_top4 / oi_floor15000 与基线相同、
+  gap_min45 +225,060、max_gap +228,240（后者回撤 −2.95% 更差且 03-18 三者同选 (2505,2507)
+  → 不改配对规则，列段 4 观察）。
+- 调参依据（资金标度）：段 3 末 margin_used 仅占权益 14.6%、cash 928,947（≈85% 权益闲置），
+  引擎合成保证金率实测 ≈0.095 而预算仍按公开 0.2 双计（保守约 2.1 倍），现金预算
+  cash_lots=26 < 现持仓 27 已成为唯一约束。N/cb 34/0.45 的重放：净 +225,470（+22.7%）、
+  夏普 2.75（vs 2.73，不变）、回撤 −2.49%（vs −2.07%）、段 3 +6.52%，6 次移仓仍清于
+  真实 cd 7–8、单日参与率 ≤0.1%、实现残差最大 0 手。风险：退出由 3 session 增至 4，
+  对截止的余量变小（由 cd_force=8/cd_force2=6 加量与 data_gone 兜底）；段 4 首日将按
+  预算补齐 matched 6 手（预计占用 410,454 ≤ 可用现金 928,948，预计残余 0 ≤ 2 手）。
+- memory 兼容：schema 2 不变，held=(FU2505,FU2507)/blocked/rolls/vols/miss/spread/seeded/
+  cal/lastseen/lastpx/obstacles/stance/target/trade_trace/order_trace 语义全部沿用；
+  仅新增顶层字典 `gate`（{reason,pair,n,first,last}，非必填、缺省即空字典），
+  旧记录无需迁移、不重置不删除；段 3 延续的 27 手持仓与无未完成订单在新参数下只会被
+  补齐而不会被误清。
+- 执行验证：改动 strategy.py 与 params.json 后执行不带参数的 run_backtest → 通过
+  （evaluation 2/40，execution_verified=true）。本轮未提交、也未使用任何未披露数据；
+  段 4–7 待平台执行后回填 RESEARCH §6。
+
+
+
+## R4（正式段 3 反馈后，段 4 [2401-03-19, …) 之前）
+
+- 决定：**保留 v2 的移仓与入场逻辑及其全部触发参数**（scheme=fixed、fixed_start=10、
+  cd_force=8、cd_force2=6、liq_arm=14、liq_vol_floor=8000、miss_max=2、minobs=8、mom_n=5、
+  oi_floor=8000、gap 30–90、residual_cap=2、chunk=10、cd_conservative=1.0）；
+  **调参**：N 28→34、cash_budget 0.35→0.45；**改代码仅诊断**：新增 `gate:<reason>`
+  空窗归因日志、`oi_top` 从参数读取（仍 6）、删除从未被 strategy.py 引用的
+  `momentum_gate` 死参数。决策分支与阈值未动。
+- 使用证据：`reports/segment_3/`（累计 +8.8305%、daily_sharpe 2.4409、max_dd −2.0845%、
+  final_equity 1,088,304.51；段内自算 +55,288.95=+5.352%、段内回撤 −0.799%、48 session、
+  02-17..03-07 共 15 个 margin_used=0 会话）+ 披露范围扩至 [2400-01-02, 2401-03-19)。
+  本轮 6 次 fut_daily 查询（24010318 全板 `1e02ec9c…`；FU2505/2507/2508/2509 全历史
+  `query_03_002/003/006/005`；FU2503 至到期 `d67f437d…`），TIME_RANGE_EXCEEDED 0 次；
+  fut_basic 未再尝试（R0/R1 已各 3 次同类失败）。新增对齐证据：FU2503 最后行情行
+  24010228 == expiry_date；02-15/16 非交易日；01-28..02-04 长假。
+- 段 3 移仓核对（RESEARCH §4.4，含订单/成交 ID）：02-12 deadline_cd10 启动=真实倒数第 12
+  （比“最迟倒数第 10”早 2 session）、matched 10/10/5 于 **02-17（真实倒数第 9）确认旧配对
+  两腿归零**，加权实现 267/308/323=294.6 vs 开仓 73.2 → 旧配对净赚 ≈+55,300；
+  清仓确认之后才在 03-07 准入 (2505,2507)（89/75/82 三笔，段末 +27/−27）。
+  0 撤单、0 部分成交、0 单边残余、0 data_gone、0 涨跌停单边。
+- **更正 R3 两条结论**：(1) 倒数日历——02-15/16 非交易日，故 cd10=02-14、cd9=02-17
+  （R3 写 cd1=02-27⇒cd10=02-16 有误）；(2) 段 3 空窗归因——逐 session PIT 重放显示候选
+  配对已是 (2505,2507)、est_cd=47→36，**从未被 cd 门挡住**，拦下入场的是 5 日动量门，
+  而该期间 (2505,2507) 由 129 压到 67：若在 02-18 立即准入，到 03-18 需记 −13,932
+  而非实盘 −3,510 → **等待净省 ≈+10,400，空窗是保护性的**。据此正式关闭 R2/R3 留下的
+  “alt 入场 / 清仓后延迟成本” 观察项（同窗口 alt_entry 变体与基线逐项完全相同，分支 0 次
+  触发），不引入任何放宽入场的逻辑。
+- 对照重放（相同行情范围 2400-01-02..2401-03-18、初始资金、成本、风险上限；先把段 3 校准到
+  平台实况：触发/清仓日与手数全对，段内 5.31% vs 5.35%）：fs=12 +147,240、fs=11 +173,120、
+  fs=10 +183,730、fs=9 +196,070（est 触发将落到真实 cd≈10 → 违反题面“最迟倒数第 10 日
+  启动” → 不采）；no_mom +172,440（去门 −11.3k → 保留动量门）；mom_n=3 +190,230
+  （仅靠 2411 单周期入场 −3.6 点，样本 1 例 → 不改）；mom_n=8/mom_thr10/25/confirm2
+  +171,170/+158,560/+144,200/+186,960；chunk7 +186,290、chunk14 +182,160；
+  cd_conservative0.9 +171,670；oi_top4、oi_floor15000 与基线逐项相同；gap_min45 +225,060、
+  max_gap +228,240（但回撤 −2.95% 更差，且 03-18 三种规则同选 (2505,2507) → 不改配对规则，
+  列为段 4 观察）。
+- 调参依据（资金标度，非逻辑）：段 3 末 cash 928,948（≈85% 权益闲置）、margin_used 仅占
+  权益 14.6%，引擎合成保证金率实测 ≈0.095 而策略预算按公开 0.2 双腿计（保守约 2.1 倍），
+  且 cash_lots=26 < 现持仓 27 已成唯一约束。N34/cb0.45 重放：净 +225,470（+22.7%）、
+  夏普 2.75 vs 2.73（风险调整后不变）、回撤 −2.49% vs −2.07%；6 次移仓退出 session 由 3
+  增至 4，仍清于真实 cd 7–8、单日参与率 ≤0.1%、实现残差最大 0 手。风险已记录：对平台
+  截止的余量变小（由 cd_force=8/cd_force2=6 加量与 data_gone 兜底），若某次 est 触发晚于
+  真实 cd=11 则段末考虑把 cd_force 收紧到 9（只加量、不改启动日）。
+- memory 兼容：schema 2 不变；held=(FU2505,FU2507)/blocked/rolls/spread/seeded/vols/miss/
+  cal/lastseen/lastpx/obstacles/stance/target/trade_trace/order_trace 语义全部沿用，
+  仅新增顶层 `gate` 字典（缺省即空，旧段无需迁移，不重置不删除）。段 3 延续的 27 手
+  持仓与无未完成订单在新参数下只会被 matched 补齐 6 手（预计占用 410,454 ≤ 可用资金
+  928,948，预计残余 0 ≤ 2 手），不会被误清或超买。
+- 执行验证：修改 params.json 与 strategy.py 后，不带参数 run_backtest 通过
+  （execution_verified=true，evaluation 3/40）。backtest.py 未改动。
+- 本轮正常预算用量：data_queries 6/65、research 14/65（含 4 次因我脚本自身缺陷失败的
+  本地回测调用：`datetime` 占位行、`exec` 被沙箱拒绝、`flaz` 变量名拼写——均为研究脚本
+  问题，未涉及策略文件）、evaluations 3/40。**未提交失败**：交付集当前可执行；
+  RESEARCH.md 的 §3/§5/§6/§7 已按段 3 实况回填，§4.4 为本题段 3 核对记录。
+- 段 4–7：待平台执行后继续回填 RESEARCH §6 与核对记录。
+
+
+
+## R4 条目合并说明（同轮补充，非新一次改动）
+
+- 本轮我误用两次 append，导致上面出现两条 “## R4”。**两条内容等价，以较后一条为准**
+  （它补上了 momentum_gate 死参数的删除、日历与保证金率实测、以及工具失败归因）；
+  前一条中 “evaluation 2/40” 应读作本轮最终值 **evaluation 3/40，execution_verified=true**。
+- 除该合并说明外，本轮对执行文件的唯一改动仍是：
+  params.json（N 28→34、cash_budget 0.35→0.45、删除未引用的 momentum_gate）
+  与 strategy.py（新增 `gate:<reason>`/`gate_end:<reason>` 空窗归因日志、
+  `_pick_pair` 改读 `oi_top`，默认仍 6）。移仓启动/退出/入场/风险阈值一律未动，
+  因此不存在“改了逻辑却未重放”的情况：所有变体都在相同行情范围（2400-01-02..2401-03-18）、
+  相同初始资金（1,000,000）、相同成本与相同风险上限下对照过，且段 3 已用平台明细做过保真度
+  校准（触发 2401-02-12、清仓 2401-02-17、matched 10/10/5、进出价差 73.2/294.6 对
+  重放 72.0/299.3，段内 +5.35% 对 +5.31%）。
+- 核对要求未因报错降低：段 3 的 15 个零保证金 session 已逐 session 归因（动量门，非 cd 门，
+  est_cd=47→36 从未进窗口），并据此**否定**了 R3 “空窗成本为正 ~5k / 放宽入场”的方向；
+  倒数日历按 02-15/16 非交易日更正（cd10=02-14、cd9=02-17），
+  移仓先后顺序（旧配对实际归零 → 才准入新组）已在 RESEARCH §4.4 带订单/成交 ID 记录。
+- 4 次 `LOCAL_COMMAND_FAILED` 全部来自我的研究脚本（`datetime` 占位行、`exec()` 被沙箱拒绝、
+  `flaz` 变量名、向只读 `data/` 写文件），已逐个改正并重跑成功；本轮未出现任何
+  STRATEGY_* 错误码，也未提交过失败版本。
+

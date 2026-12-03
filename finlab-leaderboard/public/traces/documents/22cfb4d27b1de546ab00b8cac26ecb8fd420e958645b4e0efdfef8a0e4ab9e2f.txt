@@ -1,0 +1,45 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发段（stage 0，可见至 2400-08-07）
+
+- 首版：FU 三月份曲率均值回复，`curv = P_mid − (P_near + λ(P_far − P_near))`，`|curv|>10` 入场、`<4` 或反向扩大 10pt 或持仓 10 日平仓。
+- 整数手：mid 6 手，近远按 λ≈0.5 各 3 手；一阶斜率残余 ≤ ±15 lot·day。
+- 数据勘误：`fut_basic` 桥接不接受 `fut_code`/`fut_type`（`PARAMETER_NOT_REPLAYABLE`），改为无筛选参数。
+- 止损参数扫描：`stop_widen=10` 最优（研发期 +1,712 CNY，最差 −1,249 CNY）。
+- memory schema v1：pos/triple/legs/entry_curv/entry_day/last_resid，全部 JSON 原生类型；initialize 用 `setdefault` 兼容后续段延续。
+- 执行文件已经 `run_backtest` 验证可运行。
+
+
+## 正式段 1 复盘与段间更新（stage 1 → v2）
+
+- 段 1 结果：total_return −0.056%、MDD −0.308%、Sharpe −0.425、final_equity 999,435.86；7 次入场 6 次平仓，段末持 (−3 FU2412 / +6 FU2501 / −3 FU2502)。
+- 证据：trips 2–4 在同一三腿 (FU2410,11,12) 上 stop_widen 止损后次日更深位 re-entry，期间 curv −27→−119 单边走阔，三笔净亏约 −1,607 CNY，为段内亏损主体。
+- 决策：保留均值回复主逻辑与全部参数（entry_th=10/exit_th=4/stop_widen=10/max_hold=10/roll_days=15/min_vol=3000/mid_lots=6）；新增反磨损机制——stop_widen 退出后同三腿进入 `blocked`，须 |curv| 完全收敛至 exit_th 内或较止损位收敛 reset_margin=15pt 才允许再开仓。
+- 不调参理由：本地 settle 代理回测与平台 NextOpen 成交差异大（逐笔盈亏符号不一致），参数扫描结果不可信；改动限定为机制性修复。
+- memory schema 1→2：新增 `blocked`（{triple_key: float}），initialize 用 setdefault 且 on_bars 内做 isinstance 防御，兼容跨段延续的旧 memory、持仓与未完成订单。
+- 执行验证：v2 执行文件已通过不带参数 run_backtest；42 笔历史委托全部 filled，无拒单、无部分成交。
+
+
+
+## 正式段 2 复盘与段间更新（stage 2 → v2.1）
+
+- 段 2 结果（累计口径）：total_return +0.400%、MDD −0.508%、Sharpe 0.843、final_equity 1,004,002.65；段内 6 笔新开仓 + 段 1 持仓 1 笔平仓，合计净 +4,003 CNY，段末空仓。
+- 证据：`blocked` 机制生效一次（trip 11 STOP_WIDEN 后记录 71.7pt，次日 curv 翻转 −22，反方向放行 → trip 12 属预期行为）。主要单笔亏损 trip 8（−840）：近腿 FU2412 距到期 <15 交易日、入场日 min_vol=3,214 临界，随后连续 LOWVOL，roll_due 强平；段 1 最差单 trip 3（−1,047）入场日 min_vol=3,004 同处临界区。
+- 决策：仅调参 `min_vol` 3000→3500。对全部 13 笔成交做临界区间分析：阈值∈[3500,4500] 恰好过滤两笔最差单（合计 −1,887），不误伤盈利单；≥5000 误杀 trips 4/6/7（+3,994）。其余参数（entry_th=10/exit_th=4/stop_widen=10/reset_margin=15/max_hold=10/roll_days=15/mid_lots=6）全部保留——段 2 无阈值失真证据，settle 代理回测与平台差异仍大。
+- memory schema 不变（v2）；段末空仓、无未完成订单，承接简单。
+- 执行验证：params.json 更新后已通过不带参数 run_backtest；84 笔历史委托全部 filled。
+
+
+
+## 段 3 复盘后（2401-03-18 数据已披露）— 保留 v2.1
+
+- **决定：不改逻辑、不改参数、不改 memory schema（仍为 v2）。**
+- 证据（reports/segment_3）：累计 total_return +0.878%、daily_sharpe 1.432、final_equity 1,008,780.37；段末空仓、无未完成订单。
+- 段 3 共 6 笔三腿 trip（FU2503/04/05 ×4、FU2504/05/06 ×1、FU2507/08/09 ×1），36 笔委托全部 filled，无拒单、无部分成交；净 P&L 合计约 +4,778 CNY。
+- min_vol=3500 在段 3 被验证：01-02~01-10 (FU2502,2503,2504) curv −44~−57 但 min_vol 仅 670–1,242，全部正确过滤；该曲率未收敛且 FU2502 到期消亡，避免低流动陷阱。同时未误伤任何实际入场信号。
+- blocked 机制段 3 未触发；stop_widen 磨损未再出现。
+- 观察项（不改）：trip16 入场日近腿距到期恰好 15 天，次日 roll_due 强平，持有 1 天盈利 +1,007；单笔样本不足以新增入场缓冲规则，继续观察。
+- 仅更新 RESEARCH.md（段 3 复盘表、核对记录更新为 02-17 的 FU2504/05/06 组合，计划与实际残余均 0 lot·day）。执行文件未改动，未重复运行平台验证。
+

@@ -1,0 +1,56 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 R1（研发期首版，题号 q09，2400-10-10 前的披露窗口 [2400-01-02, 2400-10-10)）
+
+**做了什么**
+- 读取 TASK/DATA_API/SUBMISSION/bridge_contract/runtime_profile，确认交易范围只有 `920493.BJ` 现货多头与现金、
+  `000300.SH` 仅供查询与基准、`index_daily` 只披露 `close`、NextOpen 撮合、T+1、100 股一手、
+  佣金 0.0003/最低 5 元、印花税 0.0005（卖出）、过户费 1e-5、滑点 2bp、初始资金 1,000,000。
+- 首次显式日期查询 `daily(start=24000101,end=24001009)` 返回 `TIME_RANGE_EXCEEDED`（真实披露起点是 2400-01-02）；
+  按 DATA_API 规则改为省略日期让服务端按当前有效范围返回，另分别落盘 `adj_factor`（区间内全为 1.0，无公司行为）
+  与 `stk_limit`（±30% band，2400-10-08 为封板收盘日）。缺失行情与越界分别记录于 RESEARCH.md §2。
+- 提交可运行首版 `strategy.py`：个股波动状态（rv10 对绝对阈 3.5% 与自身 60 日中位数 1.9 倍取大）与
+  指数状态（收盘 > MA20）分开判定；参与条件 P = risk_on 且 not stress；非 P 进入 `REDUCE_ONLY`，
+  成因分 `DIVERGE_UP` / `INDEX_OFF`。确认日 `k_div=2`、`k_rec=3`。
+- 缺数据规则：保持上一有效模式、当日不计确认、连续计数只暂停不归零，连续缺失 > `max_gap=10` 才清零；
+  缺数据日不发新单也不撤任何委托。
+- 只减不加落实：`REDUCE_ONLY` 在分歧确认所在回调（即首个允许操作的回调）对所有 `quantity−filled_quantity>0`
+  的在途买单发 `ctx.cancel`，`cancel_log` 记 总量/已累计成交/待撤剩余量/原因；减仓单不撤、保留原 `tif` 有效性；
+  被跳过的开仓意图只进 `skip_log`（跨累计编号），恢复后置 `await_new_intent`，新入场意图只由当期证据重算，
+  敞口按含在途净仓（承接减仓剩余量）下单，卖量受 `available_positions` 与 T+1 限制。
+- `params.json` 定为 gate=mom、max_w=0.5、target_vol=0.018、haircut=0.5、buy_prem=0.02、rest_pull=0.03、
+  now_frac=0.8、sell_disc=0.01、buy_ttl/sell_ttl=4；`backtest.py` 保持 `finlab.sdk.launch` 入口。
+
+**使用了哪些已披露证据**
+- 183 个对齐交易日的个股 OHLCV/成交额、指数收盘、`adj_factor`、`stk_limit`。
+- 受控注入缺数据（每 4/6/9 日丢一侧观测）验证状态机与 memory 连续性；无异常、无 JSON 不安全。
+- 本地连续账户仿真（同行情范围、同初始资金、同成本与风险上限）对照：选定版 +17.05% / 夏普 1.29 /
+  最大回撤 −10.95%；`haircut=0` 版 +22.46% 但跳过台账为 0；`gate=breakout/ma_align` 明显更差。
+  核对记录取 2400-09-26 恢复 → 2400-09-30 分歧确认：撤 `ORD0015`（总量 2,800、已成交 0、待撤剩余 2,800），
+  已成交的 `ORD0014` 10,800 股保留，减仓单 `ORD0016/ORD0017` 全程不撤。详见 RESEARCH.md §5、§6。
+
+**memory 兼容方式**
+- 顶层 dict、`schema=1`；`initialize` 只用 `setdefault` 迁移，不清空现金/持仓/在途订单之外的任何既有状态；
+  新增键 `await_new_intent/intent_no/first_new_intent/div_stress/gap_reset` 均有默认值，旧段 memory 可直接续跑。
+- 保留有限长度列表（`srows/irows` 各 150、`skip_log/cancel_log` 25、`events/reduce_log/miss_log` 30、
+  `order_days` 200），全部为原生 JSON 标量，实测 memory JSON 约 13 KB，远低于 2 MB 限制。
+
+**未做/待办**
+- 正式 7 段尚未开始（`stage=0`），七段累计的扣费净收益、夏普、最大回撤与真实平台订单/成交 ID 待段披露后补记；
+  每段执行文件改动后需重跑一次不带参数的 `run_backtest` 验证可执行。
+
+
+### R1 补充（同轮收尾，仅文档与研究验证，未改执行文件）
+
+- 增加取数路径定向检查：构造"指数不在 `ctx.bars`"的 16 个回调（2400-03-13~04-03），确认指数收盘全部
+  来自 `ctx.query("index_daily", trade_date=当日)`，`irows` 末条 `['24000403', 3567.8031]`，状态机输出与
+  指数在 bars 的版本一致（2400-04-03 `p_streak=3 → NORMAL`）；个股侧同样确认 `ctx.bars` 缺失时回落到
+  `ctx.query("daily", trade_date=当日)` 分支，`miss_log` 为 0、memory 序列化 5.5 KB。
+- 一次调用因把策略实例化放进数据研究入口被平台拒绝（提示策略评估须走 `run_backtest`/sweep）；
+  已改为在本地回测入口内完成该检查，未绕过任何限制。
+- 以上结果写入 `RESEARCH.md` §6「取数路径检验」与 §7 的执行验证状态说明。
+- `strategy.py / backtest.py / params.json` 在本补充之后未再改动；交付前再次执行一次不带参数的
+  `run_backtest` 确认三文件可执行（只验证可运行，不代表收益最优）。
+

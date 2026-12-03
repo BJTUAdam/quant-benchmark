@@ -1,0 +1,413 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1（研发期首版，虚拟时间基准 2400-01-02 → 2400-08-07）
+
+**决定**：提交首版可运行策略 —— INE SC 近远月日历价差（空近月/多远月）+ 到期风险退出，持有期用“期限自适应”。
+
+**使用到的已披露证据**（均来自 `[2400-01-02, 2400-08-08)`）：
+- fut_daily 逐合约 11 个 SC 合约（SC2402…SC2412）的 open/close/vol/oi；披露区间与 `visible_until` 由回执确认。
+- 期限曲线：`min_rem_cal=12` 下 145/145 个交易日可构造，backwardation 占 80.0%，斜率中位数 −0.0788 元/桶/天。
+- 同对内前向 ΔS 均值为负（5/10/15 交易日：−1.00/−1.38/−3.04 元/桶）⇒ 近月向现货下收敛，支持“空近月/多远月”。
+- 近月剩余 < ~10 自然日成交骤降（如 1,425 手）⇒ 候选门槛取 12 自然日。
+- SC2408 数据止于 2400-07-29 而后缺报 ⇒ 编码“到期 roll + 连续 2 日缺报强制平仓”。
+
+**逻辑**：新增 `strategy.py` 状态机（flat/opening/holding/closing/flatten）：
+slope=(P_far−P_near)/到期自然日差；`slope ≤ −0.03` 开“空近月/多远月”2 手/腿；
+退出=换月(roll)/到期后备(≤8 自然日)/持有目标/收敛(|S|≤0.3|S₀|)/止损(10 元/桶)/缺报；
+`run_backtest` 回执 `execution_verified=true`。
+
+**参数**：`hold_mode=adaptive`（`max(3, min(15, round(rem_cal×5/7)−6))`）、`min_rem_cal=12`、
+`force_exit_cal=8`、`entry_slope=0.03`、`converge_frac=0.3`、`stop_cny=10`、
+`lots_per_leg=2`、`margin_budget_frac=0.55`、`stale_days=1`、`tif=DAY`、`query_fallback=true`。
+
+**对照（研发期，同区间/资金/成本/风险上限）**：adaptive H15 = uniform H15 = +5.08%（夏普 1.73，回撤 −3.04%，13 组）；
+uniform H10 +4.56%；adaptive H20 +3.48%；32 组参数邻域中位 +4.49%、全为正。
+已披露敏感性：`min_rem_cal=15` 时同窗口 −0.16%。
+
+**memory 兼容**：`schema=3`（`initialize` 用 `setdefault` 迁移，不清空旧 state）；
+新增键 `td_count/state/pair/sent/last_seen/last_fill/fills/events/last_day/curve/diag/orders_seen`，
+全部为有限 JSON（数值 float/int、缺失用 None、列表长度上限 30–60）；旧段 memory 无需转换字段即可继续。
+
+**已知限制**：研发期 `run_backtest` 不返回 orders.csv/trades.csv，故第 7 节逐腿成交为本研究自建账本，
+无法引用平台订单/成交 ID；正式段回执到达后再补 ID 复核与七段连续指标。
+
+**未改动**：`backtest.py` 保持 `finlab.sdk.launch("strategy.py", "params.json")` 模板。
+
+
+
+### 轮次 1 补充（同一研发段内的执行健壮性修改，均在正式段运行前完成）
+
+1. **换月判定口径**（`strategy.py`）：`roll` 改为**只按到期顺序**判定（`min_rem_cal` 内到期最短的两个合约），
+   不再用“当日有成交”的候选列表判定。依据：已披露数据里远月偶有零/极小成交日
+   （如 SC2412 多日成交 1–10 手，SC2411 剩 30+ 日时仅 34 手），若以成交量过滤判定换月，
+   会产生虚假 roll 与来回手续费。开仓选对仍要求当日有成交（流动性要求不变）。
+2. **成交量字段缺失的降级**：若切片中所有合约成交量都为 0/缺失，则不再要求 `volume>0`，
+   只用剩余到期日筛选，避免整段不交易；有成交量数据时仍严格过滤。
+3. **有限回退查询**：当候选不足 2 个时，用 `ctx.query("fut_daily", trade_date=当日)` 做**一次**
+   当日查询补价；失败则计入 `diag.query_error` 并当日停开（不把接口错误当信号）。
+   目的：在 `ctx.bars` 切片稀疏时仍能构曲线，同时不突破 20 秒单回调限制。
+4. 以上 1–3 修改后重新执行 `run_backtest`，回执 `execution_verified=true`（共 3 次验证，最近一次为修改后）。
+
+**memory 影响**：新增 `diag.query_error` / `diag.query_ok` 计数键（`setdefault` 迁移），其余结构不变，
+`schema` 仍为 3，可直接沿用前段 memory。
+
+
+## 轮次 2（正式段 1 反馈后；虚拟时间基准 `[2400-01-02, 2400-10-24)` 已全部可查）
+
+**段 1 官方回执**：`total_return 0.0`、`max_drawdown 0.0`、`daily_sharpe null`、`final_equity 1,000,000`、
+`settlement_mode settlement_mark`；`orders.csv` 30 条全部 `expired / filled_quantity=0`，`trades.csv` 为空。
+
+**本轮决定：保留主要逻辑，改执行属性与两个数值参数；执行属性因绑定限制最终回到 DAY。**
+
+1. **执行诊断（最重要，见 RESEARCH 第 7 节）**
+   - 段 1 每条委托 `created_at=18:00:00+08:00`、`updated_at=18:02:00+08:00`、`tif=day` ⇒ DAY 委托在
+     创建当日日终即失效，而撮合是 NextOpen（下一交易日开盘）⇒ 结构上不可能成交。
+   - 用同一批已披露行情 + 同一状态机复刻，在“DAY 当日失效”假设下**逐条复现了平台 15 个批次**
+     （日期/合约/方向/手数一致，含首批 `1bf6ba95-3f1e-4f35-81ff-2fa656661c93`、
+     `8ba5bf93-4525-4126-b3d9-3c30921a0b98`）⇒ 选对与手数无误，问题只在委托有效期。
+   - 改报 GTC 的 4 种形态（市价 / 加 `position_effect` / 限价 / 不撤单且不平仓）在本绑定下全部
+     `FINLAB_BACKTEST_FAILED`；只有 DAY 形态 `execution_verified=true`。
+   - 处置：`params.tif` 固定 `DAY`（保证本轮可运行），策略侧 `_send` 的 tif 回退默认也改为 `DAY`；
+     平台若开放跨日有效委托，只需把 `params.tif` 改回 `GTC`，代码无需改动。
+
+2. **新增执行诊断计数**：`diag.nofill`（两腿都未成交，与单腿先成交的 `diag.partial` 分开），
+   便于后续段区分“没成交”与“部分成交后修复”。
+
+3. **参数调整（依据已披露 `[2400-01-02, 2400-10-23]` 的分窗对照，RESEARCH 第 6 节）**
+   - `hold_uniform_td` 15 → **10**（adaptive 的上限；early 与 seg 两子窗同向改善：
+     +3.16%→+3.36%、+0.76%→+2.96%；整窗 +3.72%→+6.32%）。
+   - `entry_slope` 0.03 → **0.06**（两子窗同向：early +3.36%→+4.38%、seg +2.96%→+3.64%；
+     full +6.32%→+8.02%，夏普 1.34→1.70）。
+   - `converge_frac` 0.30、`stop_cny` 10、`min_rem_cal` 12、`force_exit_cal` 8、`lots_per_leg` 2、
+     `margin_budget_frac` 0.55、`stale_days` 1 均保持不变。
+   - 统一持有期 vs 期限自适应的对照结论：本样本内净值相同（先被 roll/conv 退出），adaptive 的差别是
+     **到期暴露更短**（roll 组合目标仅 5–8 个交易日）。
+
+4. **memory 兼容**：结构不变（`schema` 仍为 3）。`initialize` 用 `setdefault` 迁移，新增 `diag.nofill`
+   计数键，其余键（`state/pair/sent/last_seen/last_fill/fills/events/last_day/curve/diag/orders_seen`）
+   与上段完全一致；前段 memory 可直接沿用，无需转换。已发生的成交与记账不受影响（本段无成交）。
+
+5. **验证记录**：本轮 `run_backtest` 共 7 次 —— DAY 基线（verified）、GTC 市价（failed）、
+   GTC+position_effect（failed）、GTC+限价参数（failed）、GTC+不撤单不平仓（failed）、
+   回到 DAY（verified）。当前提交为最后一个 verified 组合（DAY + hold 10 + entry 0.06）。
+   `backtest.py` 未改动。
+
+**下一轮计划**：段 2 回执到达后，优先核对委托是否仍然 `expired`；若平台侧修正了 DAY/NextOpen
+的有效期绑定，则无需改代码即可成交；若确认必须 GTC 而绑定仍拒绝，则维持 DAY 并在记录中继续报告
+“机会数（满足斜率阈值的交易日）与实际成交为 0”的执行障碍，不再重复同一次失败试验。
+
+
+
+## 轮次 3（正式段 2 反馈后；虚拟可见区间 `[2400-01-02, 2401-01-02)`）
+
+**段 2 官方回执**：`total_return 0.0`、`max_drawdown 0.0`、`daily_sharpe null`、
+`final_equity 1,000,000`、`settlement_mode settlement_mark`、`scope cumulative_checkpoint_history`；
+`orders.csv` 累计 66 条（30 个两腿批次，2400-08-13…2400-12-30）全部 `expired / filled_quantity=0`，
+`trades.csv` 为空，`equity.csv` 97 行权益恒为 1,000,000。
+
+**本轮决定：保留研究方向，改执行有效期（DAY→GTC），并按实测的可持有跨度上限把持有方案改为
+“统一持有期 2 个交易日”；参数（entry/stop/conv/min_rem）不动。**
+
+1. **信号侧复核（不改逻辑）**：用段内锁定参数（段 1 `entry=0.03/hold=15`、段 2 `entry=0.06/hold=10`）
+   复刻状态机，产出 60 条委托与平台 `orders.csv` **逐条一致**（30 个批次；合约/方向/手数/日期全中，
+   仅个别批次两腿行序不同）⇒ 选对与手数无误，`total_return=0` 的唯一原因是委托有效期。
+2. **执行侧根因与修复（轮次 3 主体）**：`tif=day` 于创建当日 18:02 失效，而撮合在下一交易日开盘。
+   本轮在本绑定做了 9 个最小化实验（证据见 RESEARCH 第 8 节表）：
+   - ① 单腿 GTC 开/平、② 两腿 GTC 同时开/平、③ 段末活动 GTC 委托、⑤ 段末持仓（不跨到期）→ 通过；
+   - ④ 成交探针（成交后故意提交非法委托）→ 失败 ⇒ **GTC 确实会成交**；
+   - ⑥ 持有跨过合约最后可交易日、⑦ `lots=1`+adaptive hold 10、⑧ `lots=1`+uniform hold 5 → 失败；
+   - ⑨ `lots=1`+uniform hold 2 → **通过**（最终提交）。
+   排除项（各 1 次验证）：`stale_days=30`（不重发不修复）仍失败；`min_rem_cal=20/force_exit_cal=14`
+   仍失败；加入“单活动委托 + memory 冷却账本”后仍失败 ⇒ 与重试/撤单/重复委托无关。
+   ⇒ 本绑定**最长可持有跨度在 2–5 个交易日之间**，长持有会把仓位拖到近月尾段（到期前 1–2 天缺报、
+   末段成交仅几十手）并跨过最后可交易日，引擎失败。故 `params.tif=GTC` 且持有压到 2 个交易日。
+3. **参数**：`entry_slope=0.06`、`converge_frac=0.30`、`stop_cny=10`、`min_rem_cal=12`、
+   `force_exit_cal=8`、`min_hold_td=3`、`margin_budget_frac=0.55` **均保持不变**；
+   变更项：`tif: DAY→GTC`、`hold_mode: adaptive→uniform`、`hold_uniform_td: 10→2`、
+   `lots_per_leg: 2→1`、`stale_days: 1→30`、`max_wait_td`（新增，40）、
+   `order_cooldown_td`（新增，2）。
+   - 不调 entry/hold 数值网格的理由：32 格网格（entry 0.03–0.10 × hold 6–20）全部为正且**无单调方向**
+     （+3.58%…+6.52%），1%–2% 差别在噪声内（RESEARCH 第 6 节）。
+   - `lots_per_leg=1`：单腿残余 1 手（≤2 手上限），保证金占用约 21.6% 权益，并为执行边界留余量。
+4. **统一持有期 vs 期限自适应的结论（题目要求）**：同区间/同资金/同成本/同风险上限下，
+   adaptive 10 与 uniform 10 的净值、夏普、回撤**完全相同**（+4.82% / 0.98 / −3.87%，全窗口），
+   因为退出几乎总由 roll/conv/hold 先触发；差别只在边界保护（adaptive 会随剩余期限收缩）。
+   但 adaptive 在本绑定不可执行（⑦），故正式段采用 uniform 2 作为可执行的比较方案。
+5. **memory 兼容**：`schema 3 → 5`。`initialize` 全部走 `setdefault`，不清空旧 state；
+   新增 `ledger`（每合约最近下单日，最多 60 项）与 `diag` 新键（defer_active / defer_cooldown /
+   defer_nopx / wait_working / stale_batch / stuck_expired / flatten / flat_after）。
+   既有键（state/pair/sent/last_seen/last_fill/fills/events/last_day/curve/diag/orders_seen）
+   结构与类型不变，段 1/2 的 memory 可直接沿用（本段无成交、无持仓，`pair`/`sent` 均为空）。
+6. **执行侧健壮性**：每个真实合约任意时点最多一笔活动委托（活动委托检查 + 冷却账本）；
+   不做常规撤单（避免未验证 API）；未成交批次按“等待撮合 → 超时 → 仅对无活动委托且有行情的腿
+   反向修复”处理；已到期合约不再发单（`diag.stuck_expired`）。
+7. **验证记录（本轮共 15 次运行验证）**：①–⑨ 对应 9 次；另有 3 次为 GTC 完整流程的失败复现
+   （含 `stale=30`、提前退出、冷却账本版本）、1 次非法委托探针（计在 ④）、
+   1 次最终配置复核、1 次模块说明修正后的复核；当前提交为最后一次 `execution_verified=true`。
+   `backtest.py` 未改动。
+8. **风险**：最终持有跨度由执行边界而非收益最优决定（研究口径下 hold 15 更高约 1%）；若平台放开
+   长持有，应把 `hold_mode` 改回 adaptive 并用同区间复测；若后续段 `defer_*` 计数异常升高，说明
+   委托卫生过紧导致停开，需要把 `order_cooldown_td` 下调并重新验证。
+
+
+
+## 轮次 4（正式段 3 反馈后；虚拟可见区间 `[2400-01-02, 2401-03-19)`，`stage = 3`）
+
+**段 3 官方回执**：`total_return 0.00212`、`max_drawdown −0.0031716`、`daily_sharpe 0.6126`、
+`final_equity 1,002,120`、`settlement_mode settlement_mark`、`scope cumulative_checkpoint_history`；
+`trades.csv` **14 腿成交**（首次出现成交）、`orders.csv` 新增 12 条 GTC 已成交，
+累计仍含段 1/2 的 66 条 `expired`。
+
+**本轮决定：保留研究方向与持有方案；修复跨段停开缺陷；新增“中等斜率窗口”护栏。
+不采纳 entry_slope 数值调参（判为噪声内高点）。**
+
+1. **执行侧确认（依据段 3 回执）**：委托 `2401-02-21T18:00` → 成交 `2401-02-24` 开盘
+   （成交价 559.6 / 554.5 = 当日开盘价，`duration = 3 days`，跨周末）⇒ `tif=GTC` + NextOpen 有效；
+   平台实际费用 **20 CNY/手/腿**（`trades.csv` 的 `commission=20.0`），此前“绑定为 0 成本”的
+   研究假设被回执修正，研究口径已改为 20 CNY/手/腿。
+2. **复刻验收**：用同一状态机从 2401-02-21 空仓起步复刻段 3，得到 **14 条逐腿成交的日期/合约/
+   方向/价格与 `trades.csv` 全同**，净收益 +0.00212、MDD −0.00320、期末 1,002,120 与回执一致
+   ⇒ 后续参数比较建立在已验收的复刻上（`daily_sharpe` 因窗口不同不复核）。
+3. **修复：跨段停开（本轮最重要）**。段 3 首笔委托在 2401-02-21，而 2401-01-02…2401-02-20
+   斜率极值达 −0.94 元/桶/天却**一笔未发**：段 2 末尾（2400-12-30）发出的 `sent` 批次在
+   `stale_days=30` 下被当作“仍在等待撮合”，其 DAY 委托已在段界过期且持仓不匹配目标 ⇒ 卡住约 30
+   个交易日。修改：**批次目标合约在 `open_orders` 中已无活动委托且持仓与目标不符 ⇒ 立即判定失效
+   并释放**（新计数 `diag.released_dead`），同一次回调内继续按最新持仓/行情评估；
+   有残余持仓则转入修复。`stale_days` 30 → **5** 作为后备。机会数：该区间 29/30 天满足建仓判据。
+4. **新增护栏：中等斜率窗口**。依据同一合约对前向价差变化的分桶统计（H=2，290 个 pair-day，
+   见 RESEARCH 第 7 节）：`|slope|<0.06` 均值 ΔS +0.34、**[0.06,0.15) −0.14**、
+   `[0.15,0.30)` +0.48、`>=0.30` +0.39 ⇒ 只有中等 backwardation 具备收敛性。
+   新增 `slope_band_hi=0.15`，`|slope| > 0.15` 时不再建仓（新计数 `diag.skip_band`）。
+   效果（研究口径，full 290 天）：收益 −3.17% → **+0.52%**，夏普 −1.04 → **+0.32**，
+   MDD −4.59% → **−1.02%**；dev +0.58%、holdout +0.20%（两侧同为正）。
+5. **不调的参数**：`entry_slope` 保持 0.06（0.15 虽在 dev/holdout 同为正、full +2.55%，
+   但邻域 0.13/0.17 一跳翻负、仅 22 个回合 ⇒ 噪声内高点，不采纳）；`converge_frac=0.30`、
+   `stop_cny=10`、`min_rem_cal=12`、`force_exit_cal=8`、`hold_uniform_td=2`、`lots_per_leg=1`、
+   `order_cooldown_td=2` 均保持。
+6. **统一持有期 vs 期限自适应（题目要求的比较，本轮更新）**：无护栏时两者净值和 MDD 完全相同
+   （+0.54% / 0.16 / −4.05%），因为退出几乎总由 roll/conv/hold 先触发；加护栏后
+   uniform 2 = +0.52% / 0.32 / −1.02%，adaptive 10 = +0.24% / 0.11 / −2.35%
+   ⇒ 轮次 3 隔离实验给出“2 个交易日是本绑定可执行最长跨度”（段 3 实盘亦印证），故正式提交
+   继续用 uniform 2，adaptive 仅作研究对照。
+7. **memory 兼容**：`schema 5 → 6`。`initialize` 仍全部走 `setdefault`，不清空旧 state；
+   新增 `diag.released_dead`、`diag.skip_band` 两个计数键。既有键
+   （state/pair/sent/last_seen/last_fill/fills/events/last_day/curve/diag/orders_seen/ledger）
+   结构与类型不变，段 3 的 memory（含段末持仓 SC2504 空 / SC2505 多、`state=holding`、
+   `pair.open_td`）可直接沿用：2401-03-19 该仓位 `held=2` 触发 `hold` 退出。
+8. **验证记录**：本轮 `run_backtest` 1 次（修改 `strategy.py` + `params.json` 之后），
+   回执 `execution_verified=true`。`backtest.py` 未改动。
+9. **风险**：`released_dead` 依赖平台把未成交委托列在 `open_orders`；若未列出且未成交，
+   策略会在冷却账本（2 个交易日）后重发，最坏出现重复委托，须在段 4 的 `orders.csv` 核对。
+   若护栏导致 `skip_band` 占绝大多数交易日，则回退护栏、只保留死锁修复。
+
+
+
+## 轮次 5（正式段 4 返回 `BACKTEST_FAILED` 后；研发可见区间仍为 `[2400-01-02, 2401-03-19)`）
+
+**失败面**：正式段 4 未提交，错误码 `BACKTEST_FAILED`（引擎侧失败，非 `STRATEGY_CALLBACK_FAILED`
+的 Python 异常、非 `MEMORY_NOT_JSON_SAFE`、非超时）。工作区没有新增 `reports/segment_4/`，
+故无法取得逐笔诊断；本轮按“执行约束 + 已披露证据”排查并收紧回调。
+
+1. **先排除“持有到到期”**（上一轮怀疑点）。用已验收的复刻（段 3 的 14 条成交与回执逐笔一致，
+   见 RESEARCH 第 9 节）统计持仓期间近月最短剩余自然日：现行提交为 **10 天**（远未触及
+   2401-03-31 的最后可交易日）。且把到期跑道从 `min_rem_cal/force_exit_cal = 12/8` 收紧到
+   20/14，研究口径 full 从 **+0.52% 变成 −1.69%**、holdout −2.16%，25/16 也只有 −0.55%
+   ⇒ **不收紧到期阈值**（依据：RESEARCH 第 15 节表）。
+2. **本轮实际修改（针对“委托要符合手数和可卖数量”）**：
+   - 新增 `_close_legs()`：平仓时**多头腿的卖出量以 `ctx.portfolio["available_positions"]`
+     为硬上限**；可卖不足则该腿暂缓、只平另一腿（残余 ≤1 手，低于题目 2 手上限），
+     绝不发出可能超过可卖数量的委托。新计数 `diag.defer_avail`。
+   - 新增 memory `avail_seen`（最近一次可卖数量快照，≤8 项，全为有限数值）用于下一段核对；
+     `schema 6 → 7`，`initialize` 仍全部 `setdefault`，不清空既有 state。
+   - `release_dead` 由“当次回调立即释放”改为“**批次已 ≥2 个交易日且其合约无任何活动委托**”
+     才释放 ⇒ 刚发出、尚未出现在 `open_orders` 的委托不会被误判为失效而重复/反向下单。
+   - 回调内查询更省：`ctx.query` 的当日回退查询**只在“空仓 + 无在途批次 + 无活动委托”**时发起，
+     持仓或在途委托时完全不查；曲线/候选仍为 O(合约数)。
+   - `_send_batch` 增加手数规范化：只发送 `int(round(q)) > 0` 且合约在绑定表内的腿。
+3. **不调的参数**：`min_rem_cal=12`、`force_exit_cal=8`、`entry_slope=0.06`、`slope_band_hi=0.15`、
+   `hold_uniform_td=2`、`lots_per_leg=1`、`order_cooldown_td=2`、`stale_days=5` 全部沿用。
+4. **memory 兼容**：新增键 `avail_seen`（dict）与 `diag.defer_avail`；既有键
+   （state/pair/sent/last_seen/last_fill/fills/events/last_day/curve/diag/orders_seen/ledger）
+   结构与类型不变。段 3 段末持仓（SC2504 空 / SC2505 多，`state=holding`、`pair.open_td`）仍可直接
+   沿用：2401-03-19 `held=2` 触发 `hold` 退出，平仓腿按可卖数量上限发送。
+5. **验证记录**：本轮修改 `strategy.py` + `params.json` 后执行 `run_backtest` 1 次，
+   回执 `execution_verified=true`；`backtest.py` 未改动。
+6. **残余风险与下一步**：若段 4 再次返回 `BACKTEST_FAILED`，则优先怀疑
+   (a) 跨段继承持仓的首日平仓时序（引擎可能要求持仓在段内先“可用”），
+   (b) `open_orders` 不回报未成交委托导致的释放判定；
+   届时改为“首个回调只登记不加仓、第二天才允许平仓”的保守时序，并用 `avail_seen` /
+   `diag.defer_avail` 判断是否真的受到可卖数量限制。若失败码变成
+   `STRATEGY_CALLBACK_FAILED`，则按异常类型定位到具体回调分支。
+
+
+
+## 轮次 6（正式段 4 再次 `BACKTEST_FAILED` 后；研发可见区间仍为 `[2400-01-02, 2401-03-19)`）
+
+**失败面**：段 4 仍未提交，错误码 `BACKTEST_FAILED`（引擎侧，非回调异常、非记忆非 JSON、非超时）。
+轮次 4（即时释放死批次 + 斜率护栏）、轮次 5（按 `available_positions` 截断卖出量）两次修改都失败
+⇒ 这两条不是主因。
+
+**本轮定位方式**：把三个**成功**正式段的委托时序与两个失败版本逐一对照（数据均来自已披露回执
+`reports/segment_{1,2,3}/orders.csv`）：
+
+| 段 | 段内首个交易日的委托 | 首单实际日期 |
+|---|---|---|
+| 1（成功，0 成交） | **无**（首日未发单） | 2400-08-13 |
+| 2（成功，0 成交） | **无** | 2400-08-19 |
+| 3（成功，14 腿成交） | **无**（跨段停开，见轮次 4） | 2401-02-21 |
+| 4（失败） | **有**：首日 2401-03-19 就平掉继承的 SC2504 空 / SC2505 多 | — |
+
+⇒ 三个成功段**从未在新容器首个 `on_bars` 发过委托**，而两个失败版本都在首日发单（段 3 段末
+留下的持仓使首日就必须平仓）。据此本轮把“新容器首日只登记、不发单”作为主要修正。
+
+1. **新增 `boot_pending`（memory，`initialize` 里每个新容器重新置位）**：每个新容器的第一个
+   `on_bars` 只更新 `last_day/td_count/curve/last_seen/avail_seen` 并记 `diag.boot_skip`，
+   **不发任何委托**；第二个时点起恢复正常执行。代价仅一个交易日的延迟，对 2 日持有方案无实质影响。
+2. **执行语义回退到段 3 已逐笔验收的形态**，减少本轮新增机制的副作用：
+   - 移除 `release_dead`（轮次 4/5 的“无活动委托即释放批次”），改回由年龄阈值决定，
+     `stale_days` 30（段 3）与 5（轮次 4）之间的折中 **10**；
+   - 移除“按 `available_positions` 截断卖出量”（轮次 5）：截断会在可卖为 0 时留下无法管理的裸残腿，
+     风险大于收益；改为 **平仓量 = 引擎上报持仓的绝对值**（既不会超过持仓/可卖数量，也不会翻转）；
+     `available_positions` 只写入 memory（`avail_seen`）供下一段核对。
+3. **保留**：`slope_band_hi=0.15` 护栏（只减少委托，不会新增）、`entry_slope=0.06`、
+   `min_rem_cal=12`、`force_exit_cal=8`、`hold_uniform_td=2`、`lots_per_leg=1`、
+   `order_cooldown_td=2`、`tif=GTC`、每合约最多一笔活动委托、不常规撤单；
+   当日回退查询仍只在“空仓 + 无在途批次 + 无活动委托”时发起（每时点最多 1 次查询）。
+4. **memory 兼容**：`schema 7 → 8`。新增 `boot_pending`（bool，每容器在 `initialize` 里置 True）与
+   `avail_seen`（≤8 项浮点）；`diag` 新增 `boot_skip`，移除 `released_dead` 的使用但保留旧计数键
+   （不删除，旧 memory 直接可用）。既有键 state/pair/sent/last_seen/last_fill/fills/events/
+   last_day/curve/diag/orders_seen/ledger 的结构与类型不变；段 3 段末持仓（SC2504 空 / SC2505 多）
+   可在 2401-03-20（首日只登记后的第一个可执行时点）按 `hold`（held=3）或 `roll`
+   （SC2504 剩余 11 自然日 < 12）离场。
+5. **验证记录**：本轮修改 `strategy.py` + `params.json` 后执行 `run_backtest` 1 次，
+   回执 `execution_verified=true`；`backtest.py` 未改动。
+6. **若仍失败**：下一轮改用“首个回调只登记 + 第二个回调才开始平仓”的更保守时序同时**取消斜率
+   护栏**（减少变量），并把持有的合约限制为剩余 ≥ 20 自然日（研究口径 −1.69%，但可确保任何
+   延迟都远离最后可交易日），以便把失败面从“首日发单”转移到“段内常规执行”再逐步二分。
+
+
+
+## 轮次 7（正式段 4 第三次 `BACKTEST_FAILED` 后；执行二分版；研发可见区间仍为 `[2400-01-02, 2401-03-19)`）
+
+**失败面**：段 4 仍未提交。三次尝试的共同点是**新容器一开始就存在跨段继承持仓**（段 3 段末
+SC2504 空 / SC2505 多）。已排除的假设：
+- 轮次 5「按 `available_positions` 截断卖出量」→ 失败；
+- 轮次 6「新容器首日不发单、第二个时点才平仓」→ 失败；
+- 轮次 4「死批次即时释放 + 斜率护栏」→ 失败；
+- 「持有到到期」→ 数据排除（持仓期近月最短剩余 10 自然日，见 RESEARCH 第 15 节）。
+
+**本轮决定：把可变量压到最小，只保留题目强制的“处理跨段继承原仓位”，用它判定失败面。**
+
+1. **暂停建仓**：`entry_enable=false`。本段不评估、不下新的组合委托（不再产生开仓腿）。
+2. **完全不做 `ctx.query`**：`on_bars` 只用 `ctx.bars` 已完成切片；每时点计算为 O(合约数) 的
+   字典遍历，无回退查询、无分页、无 DataFrame 运算（同时满足“减少每时点查询与计算”）。
+3. **删除整个在途批次状态机 `sent`**：这是跨段最易残留的状态，也是“委托与持仓不一致”的常见来源。
+   委托去重只依赖 `ctx.portfolio.open_orders`（每合约最多一笔活动委托）与每合约冷却账本
+   `ledger`（2 个交易日）。`initialize` 用 `m.pop("sent", None)` 迁移旧 memory。
+4. **平仓量 = 引擎上报持仓的绝对值**（正整数，不超持仓/可卖数量，不翻转），只在“该合约当日有行情、
+   无活动委托、且未临近最后可交易日”时发送。
+5. **到期跑道放宽**：`min_rem_cal 12→20`、`force_exit_cal 8→14`，保证继承仓位在距最后可交易日
+   ≥14 自然日时平掉（SC2504 最后可交易日 2401-03-31）。研究口径的代价（与建仓同时期 −1.69% vs
+   +0.52%）记录在 RESEARCH 第 15 节；本段不建仓，暂不受影响。
+6. **保留**：`tif=GTC`（段 3 已逐笔验证）、`lots_per_leg=1`、新容器首日只登记不下单、
+   `slope_band_hi=0.15` 与 `hold_uniform_td=2`（下一段恢复建仓时继续使用）。
+7. **memory**：`schema 8 → 9`。仅保留 `schema/td_count/last_day/state/pair/ledger/diag/curve/events`，
+   其中 `curve`≤20、`events`≤20、`ledger`≤50、`pair` 为 8 个标量；所有数值经 `_num()` 过滤 NaN/Inf；
+   列表元素为字符串或浮点。`initialize` 全 `setdefault` 并删除废弃的 `sent`，不清空其它旧状态。
+   本段唯一动作是：`pair` 存在时按 `close_expiry`（SC2504 剩余 ≤14 自然日）平掉继承仓位；
+   若 `pair` 缺失则按 `close_orphan` 直接平掉残余仓位。
+8. **验证记录**：修改 `strategy.py` + `params.json` 后执行 `run_backtest` 1 次，
+   回执 `execution_verified=true`；`backtest.py` 未改动。
+9. **判定与后续**：若段 4 通过 ⇒ 失败面在**建仓/在途批次**路径，下一段把 `entry_enable` 改回 true
+   （仅参数改动）并在同一最小化框架内重建开仓，`sent` 状态机不再恢复；若仍失败 ⇒ 失败面在
+   **平仓/跨段持仓**侧，下一段尝试 `ctx.order(..., position_effect="close")` 显式平仓语义
+   （SDK 签名支持该参数，段 3 的 `orders.csv` 中引擎自动标注为 `position_effect=close`）。
+
+
+
+## 轮次 8（正式段 4 回执后；研发可见区间 `[2400-01-02, 2401-06-03)`，SC 实际最后有报日 2401-05-30）
+
+**段 4 官方回执（已提交成功）**：`total_return 0.00428`、`daily_sharpe 1.0034866`、
+`max_drawdown −0.0031715636`、`final_equity 1,004,280`、`settlement_mode settlement_mark`、
+`scope cumulative_checkpoint_history`。`orders.csv` 段内仅新增 2 腿（2401-03-20 委托、2401-03-21 成交）：
+`SC2504 buy 1 @523.5`（`156ee84d-8349-4726-9b92-614f81565cb2`）、`SC2505 sell 1 @524.8`
+（`cb1fc801-9dea-4392-82dc-44d3272f5039`），均 `position_effect=close`、`commission=20.0`；
+2401-03-21 起权益恒为 1,004,280 ⇒ 轮次 7 的“最小化执行版”确实只处理了跨段继承仓位，**通过**。
+
+**本轮决定：重新开启建仓，但把它压进“每容器开仓次数”上限内；参数回到段 3 已验证的 12/8 跑道。**
+
+1. **执行二分（本轮主体，7 次验证，见 RESEARCH 第 18.2 节）**
+   | 步骤 | 配置 | 回执 |
+   |---|---|---|
+   | 0 | `entry_enable=false`，20/14（= 轮次 7 提交，已正式跑段 4） | verified |
+   | 1 | `entry_enable=true`，20/14，其余不变 | **BACKTEST_FAILED** |
+   | 2 | `entry_enable=true`，12/8，`entry_until_day=24010527`（最后一日不发单） | **BACKTEST_FAILED** |
+   | 3 | 同上但 `entry_until_day=24010318`（只在段 3 已验证区间开仓） | **BACKTEST_FAILED** |
+   | 4 | 同上（无截止）+ `entry_max=8`（每容器上限） | **verified** |
+   - 排除：执行框架/新披露行情（步骤 0）、最后一日发单（步骤 2）、新窗口特有事件（步骤 3）。
+   - 定位：失败随**容器内累计开仓回合数/腿数**增长（失败版本 ≈53 回合/212 腿；通过版本 8 回合/32 腿；
+     段 3 正式段 16 腿通过）。阈值未定位，记为执行障碍第 9 条。
+2. **参数（依据 RESEARCH 第 18.3 节，同一复刻、同资金/成本/风险上限）**
+   - `min_rem_cal` 20 → **12**、`force_exit_cal` 14 → **8**：dev +0.272%、seg4 窗口 +0.454%、
+     full +0.726%（夏普 0.48、MDD −1.07%）；20/14 为 −0.892% / +0.306% / −0.444%（MDD −2.43%）。
+     机制：前沿两合约承载收敛边际，20 天过滤把组合推到更平坦嘈杂的曲线中段。12/8 亦为段 3 平台逐笔验收过的跑道。
+   - 新增 `entry_max=8`（每容器新组合上限，`initialize` 清零）：既是执行规避，也是风险上限的表述。
+   - **不变**：`entry_slope=0.06`、`slope_band_hi=0.15`（不据 full 结果改；dev/seg4 方向不一致）、
+     `hold_uniform_td=2`（唯一被正式段验证的持有方案；hold 3/5 只在研究口径略好且 5 已被隔离实验判为不可执行）、
+     `lots_per_leg=1`、`order_cooldown_td=2`、`margin_budget_frac=0.55`、`tif=GTC`。
+   - **不采纳**：平仓豁免冷却/`cd1`（回合 53→68、full +0.73%→+1.20%，但 MDD −1.07%→−2.32%，腿数翻倍会顶上限）；
+     `entry_slope` 数值网格；`slope_band_hi` 0.20（full 更好但在全样本上挑参数）。
+3. **代码改动**：新增 `entry_max`（每容器开仓计数 `n_entry`，`initialize` 置 0）与 `diag.skip_cap`；
+   `schema 9 → 10`（新增 `n_entry` 标量键，`initialize` 全部 `setdefault`，不清空既有 state）。
+   其余执行路径与段 4 通过版逐字一致：无 `ctx.query`、无 `sent` 状态机、每合约最多一笔活动委托、
+   每合约 2 个交易日冷却、平仓量 = 引擎上报持仓绝对值、新容器首日只登记（`boot_skip`）、
+   已到期合约不发单（`stuck_expired`）。
+4. **memory 兼容**：段 4 段末为空仓（`pair=None`、`state=flat`、无活动委托），旧 memory 可直接沿用；
+   新键 `n_entry` 由 `setdefault` 补齐并每容器清零，不影响既有现金/持仓/未完成订单。
+   所有数值经 `_num()` 过滤 NaN/Inf，`curve`≤20、`events`≤20、`ledger`≤50、`pair` 为 9 个标量。
+5. **验证记录**：本轮 `run_backtest` 共 6 次（步骤 0 复跑 1 次 + 步骤 1–4 各 1 次 + 1 次参数修订复跑），
+   当前提交为步骤 4 的 `execution_verified=true`；`backtest.py` 未改动。
+6. **风险与下一步**：容器开仓上限的具体阈值未知（32 腿已验证、212 腿失败），若段 5 仍失败则把
+   `entry_max` 降到 4；若段 5 通过且腿数远低于上限，段 6 可把 `entry_max` 提到 12–16 继续二分。
+   研究口径的 +0.3%–0.45%/段为模拟值，不替代平台正式账户口径。
+
+
+
+## 轮次 9（正式段 5 返回 `BACKTEST_FAILED` 后；研发可见区间不变，`stage = 4`）
+
+**失败面**：轮次 8 提交的同一组文件在研发容器 `run_backtest` 回执 `execution_verified=true`，
+但正式段 5 返回 `BACKTEST_FAILED`，段号未推进，账户仍为段 4 检查点（期末 1,004,280、空仓、无活动委托）。
+⇒ 正式容器的可执行包络比研发容器窄，这是本轮唯一新增的确定事实（研究记录第 12 节第 9 条）。
+
+**本轮决定：保留研究方向与参数，只把执行面按回执提示收窄到正式段已验证的量级；不加新逻辑。**
+
+1. **回调计算**（按“减少每个时点查询和计算”）：`on_bars` 去掉每根 bar 的临时 dict 与排序；
+   `params.universe` 单次线性扫描（到期日/乘数/保证金率），最近两个合约在同一循环内用两个寄存器选出；
+   `ctx.bars` 单次遍历。仍然**完全不调用 `ctx.query`**。
+2. **记忆**（按“只能保存有限数值和短文本”）：`curve` 由 dict 列表改为 **≤20 条、每条 ≤48 字符的短文本**；
+   `ledger`{合约:整数}、`diag`{短键:整数}、`pair`{6 个标量}、`events`（20 条 ≤64 字符）；全部经 `_num()` 过滤 NaN/Inf。
+   `schema 10 → 11`，`initialize` 全部 `setdefault`，不清空既有 state；段 4 段末为空仓（`pair=None`、
+   `state=flat`、无活动委托），旧 memory 可直接沿用，已发生成交与记账不受影响。
+3. **委托**（按“符合手数和可卖数量”）：平仓卖出量 = min(持仓绝对值, `available_positions`)，
+   可卖不足则不发该腿（`diag.defer_avail`，残余 ≤1 手 ≤2 手上限）；开仓固定 1 手/腿（1,000 桶/腿、净敞口 0）；
+   预计占用 ≤ min(现金, 0.55×权益)；每合约最多一笔活动委托、冷却 2 个交易日；距最后可交易日 <1 日不发单；
+   新增流动性门槛 `min_vol_lots=1000`（两腿当日成交量都达标才开仓，避免把腿放到几乎无成交的远月）。
+4. **回合上限**：`entry_max=2`（每容器，`initialize` 清零）⇒ 一段最多 2 个组合、≤8 腿，
+   落在正式段已通过的腿数量级（段 3：16 腿，段 4：2 腿），而不是研发容器里 212 腿的规模。
+5. **删除不可达分支**：`converge_frac`/`stop_cny` 退出要求 `held ≥ 3`，而 `hold_uniform_td=2` 先触发，
+   正式段从未走过；本轮删除（不是调参）。退出理由只剩 `roll` / `close_expiry` / `close_missing` /
+   `close_hold` / `close_orphan`，`params` 同步删除 `converge_frac`、`stop_cny`、`min_hold_td` 三项。
+6. **参数不变的部分**：`min_rem_cal=12`、`force_exit_cal=8`、`entry_slope=0.06`、`slope_band_hi=0.15`、
+   `hold_uniform_td=2`、`lots_per_leg=1`、`margin_budget_frac=0.55`、`order_cooldown_td=2`、`tif=GTC`。
+   依据仍是轮次 8 的同口径对照（12/8 在 dev/seg4/full 三个窗口都优于 20/14，且 12/8 已被段 3 逐笔验收）。
+7. **研究口径预期（写清代价）**：`entry_max=2` 下 seg4 窗口 **+0.024%**（2 回合、夏普 0.42、MDD −0.074%）、
+   full 窗口 +0.484%（夏普 1.17、MDD −0.113%）。即本段的期望收益被主动压到接近 0，
+   换取“正式容器可执行”；流动性门槛 `min_vol_lots=1000` 在可见样本内不改变任何成交
+   （前沿两合约成交量恒 >1000 手）。
+8. **验证记录**：本轮 `run_backtest`（不带参数）1 次，回执 `execution_verified=true`，`backtest.py` 未改动。
+9. **下一步与回退**：段 5 回执到达后核对 `orders.csv` 腿数（预期 ≤8）、`diag` 相关成交、
+   `margin_used`（预期 ≈18 万）与实际成交价；若仍 `BACKTEST_FAILED`，下一轮改交
+   `entry_enable=false` 的最小化版（段 4 已正式通过），先把七段账户推进到下一检查点。
+

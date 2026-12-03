@@ -1,0 +1,24 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 2398-08-09 研发首轮交付
+
+- 数据披露: [2398-01-04, 2398-08-10); 取样 4 个日期块 (04/06/07/08 月)。
+- 策略: capacity 模式 (同时间段中位分钟量*0.10 估算容量, 上限 want 与
+  单笔真实参与率 max_part=0.10); N 日动量 (look=3) 决定目标仓位 0/50%。
+- 余量治理: pending_qty 带符号股数, on_trade 按方向冲销; 超 40min 缩量
+  重报并撤旧单; 目标变化仅在新信号日并入一次。
+- 执行修复记录:
+  * 初版每 bar 一单触发 FINLAB_BACKTEST_FAILED (非回调异常, 平台侧指令/撮合压力);
+    加入 order_gap_bars=5 限频后通过执行验证。
+  * on_order 内写 memory 台账导致失败, 已删除该回调写操作; 订单快照改为
+    on_bars 中读取 ctx.portfolio.open_orders。
+  * memory 全部为有限 JSON 值, 顶层 dict, schema=1。
+- params: mode=capacity, cap_ratio=0.10, max_part=0.10, fixed_lots=5,
+  mom_look=3, pos_frac=0.5, max_pending_age_min=40, shrink_div=2,
+  order_gap_bars=5, exec 窗口 09:35-14:40。
+- 跨段兼容: initialize 全部使用 setdefault, 不抹除既有 memory; 保留
+  pending_qty/pending_side/vol_hist/part_rate_log/exec_stats 跨段延续。
+

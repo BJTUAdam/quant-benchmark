@@ -1,0 +1,149 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 2398-08-09 研发首轮交付
+
+- 数据披露: [2398-01-04, 2398-08-10); 取样 4 个日期块 (04/06/07/08 月)。
+- 策略: capacity 模式 (同时间段中位分钟量*0.10 估算容量, 上限 want 与
+  单笔真实参与率 max_part=0.10); N 日动量 (look=3) 决定目标仓位 0/50%。
+- 余量治理: pending_qty 带符号股数, on_trade 按方向冲销; 超 40min 缩量
+  重报并撤旧单; 目标变化仅在新信号日并入一次。
+- 执行修复记录:
+  * 初版每 bar 一单触发 FINLAB_BACKTEST_FAILED (非回调异常, 平台侧指令/撮合压力);
+    加入 order_gap_bars=5 限频后通过执行验证。
+  * on_order 内写 memory 台账导致失败, 已删除该回调写操作; 订单快照改为
+    on_bars 中读取 ctx.portfolio.open_orders。
+  * memory 全部为有限 JSON 值, 顶层 dict, schema=1。
+- params: mode=capacity, cap_ratio=0.10, max_part=0.10, fixed_lots=5,
+  mom_look=3, pos_frac=0.5, max_pending_age_min=40, shrink_div=2,
+  order_gap_bars=5, exec 窗口 09:35-14:40。
+- 跨段兼容: initialize 全部使用 setdefault, 不抹除既有 memory; 保留
+  pending_qty/pending_side/vol_hist/part_rate_log/exec_stats 跨段延续。
+
+
+
+## 2398-10-24 段1回执后修订 (v2, 进入段2)
+
+- 证据来源: reports/segment_1/{metrics,orders,trades}.csv + 补查
+  stk_mins 2398-08-16 行情 (data/query_01_001.json)。
+- 段1指标: total_return=-8.38%, sharpe=-4.42, final_equity=916,219;
+  费用 ~¥33k 约占亏损 40%; 17 笔买单 ENGINE_ORDER_REJECTED (共104万股),
+  10 笔 ≤100 股小单, 18 日全量往返。
+- 根因: v1 的 pending_qty 不含平台仍有效旧单余量, GTC 剩余被持续撮合,
+  反向单叠加、重复下单。
+- 改逻辑 (非仅调参):
+  * 新增 open_out (open_orders 本标的 quantity−filled 按向合计),
+    新需求 net_need = pending − open_out;
+  * 方向冲突先撤旧单再重报;
+  * max_active_orders=1;
+  * min_order_qty=500 避开最低佣金;
+  * 信号 mom_look 3→5 + deadband_frac=0.10 抑制每日往返。
+- memory: schema 1→2, 仍全 setdefault, 旧键 pending_qty/vol_hist/
+  part_rate_log/exec_stats 均保留; 新增 exec_stats.rejects_seen/
+  open_out_last 计数。
+- 兼容性: 不抹除既有 memory; 段1末仍有效的 GTC 挂单由新逻辑的
+  open_out 纳入治理, 段2起不再叠加反向新单。
+- 验证: 修订后不带参数 run_backtest 通过 (execution_verified)。
+
+
+
+## 2398-12-29 段2回执后修订 (v3, 进入段3)
+
+- 证据来源: reports/segment_2/{metrics,orders,trades}.csv (累计口径,
+  段2区间 2398-10-25~12-29 单独统计) + data/query_02_00{1,2}.json
+  (stk_mins 2398-11-07~11-19 分钟样本做信号对照)。
+- 段2指标: 累计 total_return=-8.44%, sharpe=-2.08, final_equity=915,643;
+  段2区间订单 1104 笔中 1001 笔 cancelled (全部创建后约1分钟, 无一部分
+  成交), 66 笔 buy ENGINE_ORDER_REJECTED, 37 笔 filled。
+- 根因:
+  * "方向冲突"误撤: 用 open_out 符号判定反向挂单, 但 open_orders 的
+    side 字段未按 buy/sell 字面解析, 买单被计入负号 -> 每根 bar 都误
+    判反向挂单并撤旧单重报, 形成 5 分钟一撤一报的抖动; 只有 14:40 后
+    的委托因提前 return 逃脱撤单并成交。
+  * 买单无现金预算: 净需求一次性报出 40k~100k 股, 现金被 T+1 锁定后
+    被拒。
+  * deadband 对二值 frac(0/0.5) 失效, 8 日当日先卖后买。
+- 改逻辑 (非仅调参):
+  * 方向冲突改判: 直接统计可解析 buy/sell 方向的本标的活动单, 仅在
+    存在明确反向单时才撤; 解析不到不计入。
+  * tif GTC→DAY: 未成交余量不跨日延续。
+  * 买单现金预算: affordable = cash*(1-0.02)/(price*(1+0.0004))。
+  * 信号确认: 动量翻转需连续 2 日同号才改目标 (signal_confirm_days=2)。
+  * open_out 仅作诊断计数, 不参与撤单判定。
+- params 新增: signal_confirm_days=2, fee_rate=0.0004, cash_buffer_frac=0.02。
+- memory: schema 2→3, 仍全 setdefault, 旧键 pending_qty/vol_hist/
+  part_rate_log/exec_stats 保留; 新增 flip_streak/flip_sign/
+  exec_stats.conflict_cancels。
+- 兼容性: 不抹除既有 memory; 段2末仍有效的 GTC 挂单由新逻辑的明确
+  反向判定纳入治理, 不再误撤。
+- 验证: 修订后不带参数 run_backtest 通过 (execution_verified)。
+
+
+
+
+## 2399-03-16 段3回执后修订 (v4, 进入段4)
+
+- 证据来源: reports/segment_3/{metrics,orders,trades,equity}.csv
+  (累计口径, 段3区间 2398-12-30~2399-03-16 单独统计)。
+- 段3指标: 累计 total_return=-7.15%, sharpe=-0.92, final_equity=928,480;
+  段3区间 +1.40%, 日 sharpe +0.50, 回撤未创新低 —— v3 方向冲突/拒单修复生效。
+- 订单流: 329 笔 = 313 filled + 16 cancelled(1~2min正常治理) + 0 rejected;
+  3 笔部分成交(NextOpen按分钟容量分批撮合), 与题意一致。
+- **新退化形态**: 313 笔成交中 185 笔 <=700 股, 26/31 成交日同时有买有卖,
+  113 笔落在最低佣金 ~¥5; 典型日呈 buy500~900 -> sell500~900 交替对倒。
+- 根因: v3 `last_tgt_shares` 逐 bar 用 `init_cash*frac/price` 重算,
+  价格分钟级跳变使 tgt_shares/diff/pending 随价格噪声反复翻转,
+  把信号层(已2日确认)未变的持仓目标在分钟级写成对倒流量。
+- 改逻辑 (非仅调参):
+  * tgt_shares 仅在 daily_target_frac 变化或信号日漂移>=20% 时,
+    用当日首根 price 重算并锁定一日; 分钟价格不再重写 pending。
+  * same_open 双向统计, want=|pending|-same_open 避免同向重复报量。
+  * last_frac_seen 记录 frac, 仅其变化才允许重算。
+- params 新增: retarget_band_frac=0.20。沿用 cap_ratio/max_part=0.10,
+  min_order_qty=500, order_gap_bars=5, signal_confirm_days=2, tif=DAY。
+- memory: schema 3->4, 仍全 setdefault, 旧键 pending_qty/vol_hist/
+  part_rate_log/exec_stats/flip_streak/last_tgt_shares 保留;
+  新增 last_frac_seen。
+- 兼容性: 不抹除既有 memory; 段3末仍有效 DAY 挂单当日自动过期,
+  账户持仓由新锁定目标继续治理。
+- 验证: 修订后不带参数 run_backtest 通过 (execution_verified)。
+
+
+
+## 2399-05-29 段4回执后修订 (v5, 进入段5)
+
+- 证据来源: reports/segment_4/{metrics,orders,trades,equity}.csv
+  (累计口径, 段4区间 2399-03-17~2399-05-29 单独统计) +
+  data/query_04_001~013.json (stk_mins 2399-03-17~05-29 分钟级全量 +
+  2398-01-04~2399-03-16 分月补齐, 用于全历史信号层对照)。
+- 段4指标: 累计 total_return=-9.32%, sharpe=-1.00, final_equity=906,842;
+  段4区间 -2.33% (928,480→906,842), 窗口回撤 -4.42%。
+- 订单流: **段4仅 4 笔委托 = 4 filled + 0 cancelled + 0 rejected +
+  0 部分成交** (04-17 buy 39,500@12.70 / 04-25 sell 39,500@12.27 /
+  05-08 buy 38,500@12.93 / 05-16 sell 38,500@12.85)。
+  执行层退化彻底消除, v4 的目标锁定使段3的分钟级对倒不再出现。
+- 新根因: 全部亏损来自信号层 —— 5日动量在阴跌震荡市里于两轮弱反弹
+  顶部区间 (04-17 约+2.5%, 05-08 约+5.9%) 触发买入, 随后走弱转负卖出。
+  标的 2398-01-04~2399-05-29 全样本趋势向下 (15.7峰→11.98),
+  恒仓50% -15.6% 证明"持有"是下界。
+- 全历史信号层对照 (日线近似, 同初始资金/费用/T+1/单位口径):
+  v4 mom5c2 f.5=-1.7%; mom10/20 c2=-6.9%/-7.7%; rev5=-16.0%;
+  **mom5c2 f.5 th1%=+2.5% (唯一累计为正, sharpe +0.23)**,
+  且段4上 th1%(-1.9%) 优于 th0(-2.7%)。
+- 改逻辑 (非仅调参, 但只改信号层 1 处):
+  * 进场动量加绝对强度门槛 mom_thresh_frac=0.01: raw_sign=+1 需
+    mom_look 日动量>+1%, -1 需<-1%, ±1% 内为中性不推进 flip_streak。
+  * 保留 v4 全部执行治理: 目标锁定/同向挂单余量并入/明确反向才撤/
+    tif=DAY/现金可卖预算/容量双上限/order_gap=5/confirm=2。
+- params 新增: mom_thresh_frac=0.01。沿用 mom_look=5, pos_frac=0.5,
+  deadband=0.10, cap_ratio/max_part=0.10, min_order_qty=500。
+- memory: schema 4->5, 仍全 setdefault, 旧键 pending_qty/vol_hist/
+  part_rate_log/exec_stats/flip_streak/flip_sign/last_tgt_shares/
+  last_frac_seen/signal_close_hist/daily_target_frac 全部保留; 无新增键。
+- 兼容性: 不抹除既有 memory; 段4末仍有效 DAY 挂单当日自动过期,
+  账户持仓 0 (04-25/05-16 均已清仓) 由新信号继续治理;
+  part_rate_log/vol_hist 跨段延续, 容量口径不变。
+- 验证: 修订后不带参数 run_backtest 通过 (execution_verified)。
+

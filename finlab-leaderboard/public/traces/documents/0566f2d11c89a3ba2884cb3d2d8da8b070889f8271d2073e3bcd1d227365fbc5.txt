@@ -1,0 +1,137 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首轮（交付）
+
+**改动**：从空仓模板实现为可运行的首版归因策略。
+
+**逻辑**：
+- 入场：分钟收盘 > 前 10 日（Donchian）最高价，分钟量基线 = 近 5 日同槽位量中位数；
+  95% 现金、100 股整数倍，`tif=DAY`，NextOpen 成交。
+- 失败分层归因：
+  - `price_retrace`：跌回突破位且浮亏 ≤ -1% → 卖出 + 冷却 2 日；
+  - `weak_volume`：入场量基线比 < 1.0 且浮亏 ≤ -2% → 卖出 + 冷却 5 日；
+  - `order_unexecuted`：委托 3 根内零成交 → 撤单 + 冷却 1 日；
+  - 证据不足记 `unknown`/`hold_watch`。
+- 同一意图仅一笔活动委托；`retries/cancels` 计数防分钟级重报。
+
+**关键修复**：初版忽略 T+1（当日买入 `available_positions=0` 仍下卖单）导致
+`run_backtest` 两次失败。修复为按可卖量下单、不可卖时登记 `exit_pending`
+次日补卖后，`run_backtest` 验证通过。
+
+**memory 结构**（schema=1，向后兼容）：
+`intent / order_map / position / fails / cooldown_until / exit_pending /
+stats / day_highs / slot_vol / hist_ready`，全部为有限 JSON；
+`day_highs`、`slot_vol` 按 hist_days+1 个交易日裁剪，`fails` 保留最近 20 条。
+
+**使用证据**：研发期 1min 全量（34,945 根）自算回测 -10.4%（持有 -27.3%），
+对照固定 -2% 结果重估基线 -11.7%；8 次 price_retrace 归因退出。
+正式段指标待平台运行输出。
+
+
+
+
+## 段一末维护（基于 segment_1 反馈）
+
+**段一正式结果**：连续账户 1,000,000 → 945,092.92（-5.49%），maxdd -6.99%，
+日 Sharpe -1.97。明细见 `reports/segment_1/`（orders/trades/equity/metrics）。
+
+**诊断（证据 → 问题）**：
+1. 订单 `3e56b3bc` 08-31 13:42 买入 73,900 @12.77，卖单 `498d4bdf` 拖到
+   09-26 09:34 成交 @12.17（持仓 17 个交易日，单笔 -4.7%）。
+   根因：`price_retrace` 为 AND 条件且 `level` 用 `pos["level"] or prev_high`，
+   持仓期 09-13~16 创新高至 13.10 使 `prev_high` 持续抬升，`c<level` 长期
+   不成立 → 归因退出失效。
+2. 同一买入意图在 08-18 09:32/09:33、08-31 13:40 各重发一笔买单
+   （`c8603962`/`09809821`/`2ab05a13`）均被 `ENGINE_ORDER_REJECTED`，
+   属 `order_unexecuted`：原 intent 状态机未匹配平台订单状态字符串，
+   导致同一意图重复发单。
+
+**改动**（schema 1 → 2，向后兼容，`setdefault` 迁移）：
+- `price_retrace` 改为 OR：`c < 入场突破位(锁定)` 或 `pnl <= -1%`，
+  新增参数 `retrace_mode="or"`（保留 `"and"` 可回退）。
+- `level` 在 `on_trade`/入场时锁定为信号时突破位，不再被 prev_high 刷新。
+- `on_order` 按平台状态字符串（submitted/working/rejected/cancelled/expired）
+  判断；买单被拒/终态且未成交 → `order_unexecuted` + 冷却 + 清 intent。
+- `on_bars` 空仓分支：`open_orders` 有买单 → 只走超时/撤单；intent 在途但
+  无 open order → 记 `closed_no_fill` + 冷却，防止同分钟重发。
+- `risk_frac` 0.95 → 0.50：连续亏损市降杠杆，回撤由 -7.98% 压至 -4.30%
+  （自算全窗口口径）。
+
+**自算对照**（全窗口 2398-01-04~10-24，同成本/撮合）：OR+r0.5 **-3.75%**
+vs 旧 AND **-11.10%** vs result-only -2% **-13.71%** vs buy&hold **-35.56%**。
+
+**memory 兼容**：新增 `retrace_mode` 参数；`stats` 增 `rejects` 键；
+其余结构不变，`setdefault` 保证旧 memory 正常迁移。
+
+**验证**：`run_backtest` 执行通过（仅可执行性）。
+
+
+
+
+## 段二末维护（基于 segment_2 反馈）
+
+**段二正式结果**：连续账户 945,092.92 → 1,030,098.54（累计 +3.01%，段二增量约 +8.1%），
+maxdd -7.37%（累计），日 Sharpe +0.54。明细见 `reports/segment_2/`。
+
+**证据复核**：
+- 趋势失败归因：段二未出现新的正式失败订单；自算窗口内 4 次 `price_retrace`
+  信号均发生在未持仓时段或未触发平台新委托。
+- 同一意图委托处理：段二 3 笔买单无一 rejected，`1ad22a4a` 分 2 分钟完成
+  （33,400+9,900），`23572de7` 一次成交，未再出现段一式的分钟级重复委托；
+  intent 状态机修复生效。
+- 执行障碍：分笔成交与参与率上限一致，属预期，无新增错误码。
+
+**自主判断**：**保留现有逻辑与参数，不调参**。依据：
+- 全窗口自算：当前 OR+r0.5（-3.78%，mdd -4.16%）已显著优于 result-only（-7.56%）
+  和 buy&hold（-20.93%）；donchian=15 虽略优（-2.33%），但会减少正式交易样本，
+  且段二实际成交证明当前参数在反弹窗口已能捕捉趋势。
+- 段二无新的失败/拒单证据，无法支持更激进的归因或仓位调整。
+
+**memory 兼容**：不改动结构，沿用 schema=2。
+**验证**：执行文件未改动，本轮未重复 run_backtest。
+
+
+
+
+
+## 段三末维护（基于 segment_3 反馈）
+
+**段三正式结果**：连续账户 1,030,098.54 → 1,021,173.54（累计 +2.12%，
+段三增量约 -0.86%），maxdd -10.83%（累计），日 Sharpe +0.30。
+明细见 `reports/segment_3/`（orders/trades/equity/metrics）。
+
+**诊断（证据 → 问题）**：
+1. 段三整段**零委托**：段二订单 `23572de7`（42,500 股 @11.08，level≈10.9）
+   持有整段。标的 11.08 → 01-30 盘中高 15.74（浮盈 +42%）→ 段末 12.82，
+   权益自峰值回吐约 9.8 万（-8.8%）。
+2. 失败形态为「盈利趋势回吐」：价格始终高于锁定突破位 10.9 且浮盈为正，
+   OR 型 `price_retrace`（c<level 或 pnl≤-1%）与 `weak_volume`（需 pnl≤-2%）
+   均不触发；旧标签体系没有「浮盈后回落」的出口 → 归因缺口。
+3. 订单/意图台账干净：无委托、无拒单、无在途订单，非 `order_unexecuted`。
+
+**改动**（schema 2 不变，向后兼容，`setdefault` 迁移）：
+- 新增标签 `trend_fail_trail`：浮盈（c>entry_px）且分钟收盘
+  ≤ 持仓期 hi_water×(1-trail_pct)，trail_pct=0.08，冷却 trail_cd_days=5。
+  与 `price_retrace`（入场失败，跌回突破位/浮亏）区分：证据独立可并存，
+  触发时 price_retrace 优先。
+- `memory.position` 增加 `hi_water`：on_trade 入场时初始化为成交价，
+  每根 on_bars 刷新持仓期最高价；`initialize` 用 `setdefault` 兼容旧 memory。
+- `evidence` 增加 `hi_water` 字段；fails 记录含该证据。
+- 新增 params `trail_pct=0.08`、`trail_cd_days=5`。
+
+**自算对照**（全窗口 2398-01-04~2399-03-16，同成本/撮合/T+1）：
+base -4.70%（mdd -8.54%）→ **trail8% +0.09%（mdd -6.79%）**；
+trail10% -1.44%、trail12%/+15% 在段三退出过晚增量趋零。
+段三单窗口：base -0.84%（零交易）→ trail8% +3.90%
+（02-02 卖出 42,500 @14.49，+30.8%）。
+
+**风险**：trail 退出后再入场在段三被 price_retrace 打掉两笔
+（-2.1%/-0.6%），震荡市存在来回成本；cd=5d 为折中。
+
+**memory 兼容**：`position.hi_water` 用 `setdefault` 补默认值，
+旧持仓若缺该键自动初始化；不改 intent/order_map/fails 结构。
+**验证**：`run_backtest` 执行通过（仅可执行性）。
+

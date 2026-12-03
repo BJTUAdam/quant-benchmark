@@ -1,0 +1,12 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮 1(可见边界 2400-10-10 不含)
+
+- 首版提交: 双窗动量(20/60, 0.6/0.4 加权)+ top3 目标 + 持有缓冲(排名+2/分差≤0.04)+ 权重带 7% 的渐进换仓。
+- 执行层: sell 优先、每标的单向活动意图、TTL=5 交易日撤挂、部分成交按 filled_quantity 续挂、T+1 用 available_positions、stk_limit 预判。
+- memory schema=1: prev_target/ledger/bought_date/target_log/blocked, 均为有限 JSON; initialize 做幂等迁移, 不重置已有字段。
+- 依据: 本地自写回测(183 交易日, NextOpen, 绑定成本)比较 6 组配置后选 top3 宽缓冲(+40.6%/Sharpe2.13/MDD-11.4%); 详见 RESEARCH.md。
+- trade_cal 查询曾因 start_date 越界被拒, 改为省略 start_date; 无其他越界。
+

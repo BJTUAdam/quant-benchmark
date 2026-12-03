@@ -1,0 +1,69 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮次 R1 · STK100-072 不确定状态下的T+1承诺与新增准入
+
+**数据(已披露范围内)**: `daily`(OHLC/close,vol,amount) 145 行、`adj_factor` 145 行、`stk_limit` 145 行、
+`index_daily`(000300.SH close) 145 行, 范围 `[2400-01-02, 2400-08-08)`, 全部成功; `trade_cal`(SZSE) 抽样核对。
+越界尝试 2 次(`start_date=24000101` 早于披露起点) → `TIME_RANGE_EXCEEDED`, request_id
+`220d12ddf73c4295a43321b403308edb` / `4c2014eaf31c46e7a563393284dad45f`(注: 第二次为 index_daily 同因越界),
+按提示缩小范围后重查成功; 未把越界当缺价, 未捕获后返回空表。
+
+**逻辑迭代与所用证据**
+1. 首版按"五族趋势/动量/成交额/指数/相对强弱投票同向即入场, 确认才退出"。用已披露面板做条件统计发现:
+   五族全负时前向 1/5 日收益为 **+0.46%/+1.53%**, 价格透支(`p/MA20-1>=+5%`)后 5 日 **-1.71%**,
+   爆量(`amount>=2.2×`)后 5 日 **-2.49%**, 除息日(2400-06-14, 原始 -5.74% / 全收益 +0.99%,
+   `adj_factor` ×1.0714, `stk_limit` 参考价 10.08)证明必须用复权口径。→ 动量式入场在同一窗口只有
+   -0.53%~-0.67%(夏普 -0.18), 平权对照 -1.36%。
+2. 据上述证据把规则改为**非对称双轨**(提交版): 旧仓只在 BREAKDOWN/硬止损/派发下成本时退出, 在 OVEREXT
+   只削减已可卖部分到 25% 核心仓; 新增承诺只在 DIP 状态且五项可信度检查 ≥4 项成立时准入, 额度被
+   T+1 在途预算(锁定+待成交 ≤20% 权益)、现金、50% 风险上限、12.5% 步长、8% 参与率、涨停距离逐级削减,
+   非 up_align 步长减半, trim 同回调不再新增。研发期对照(同区间/同资金/同成本/同上限):
+   区分双轨 +1.175%、夏普 0.602、回撤 -2.841%、费用 1,438 元; 同一规则用于全部仓位 +0.084%、夏普 0.072、
+   费用 4,177 元。核对时点 2400-04-17: 旧仓卖 24,700 股(oid 1006, 04-18 开盘 10.5779), 拟新增 0,
+   当日成交的 9,700 股因 T+1 锁定(oid 1005, 可卖时点 04-18)无法参与削减 → 记录 `exit_partial_t1_locked`。
+
+**参数**: 由动量阈值(entry_score/exit_score/vol_cap_annual...)整体替换为回撤准入/透支削减阈值
+(admit_checks=4, admit_ext=0.01, admit_dd=0.03, admit_dd_max=0.14, trim_ext=0.035, core_keep_weight=0.25,
+lock_budget_frac=0.20, step_frac=0.125, max_weight=0.50, stop_loss=0.08, min_trim_step_equity=0.015,
+no_add_after_trim=1); 取值取敏感性表的保守端而非样本内最优。
+
+**memory 兼容**: schema 升到 3。`initialize` 只用 `setdefault` 补齐 hist/book/audit/orders/fills/unlock_events/counters,
+`merge_hist` 合并而非覆盖(缺字段不清空), 因此旧段的现金/持仓由平台账户延续、`book.avg_cost`(复权成本) 与
+`audit` 旧行原样保留; 未使用 `ctx.memory = {}`, 未把 DataFrame/NaN 写入 memory(历史压成有界 JSON 列表)。
+
+**执行验证**: 修改 strategy.py/params.json/backtest.py 后 run_backtest(无参) 通过, `execution_verified=true`
+(仅确认可执行, 未披露平台研发期评分)。
+
+**下一步(段间可做的调整)**: 正式段披露后核对 `orders.csv/trades.csv` 中的 order_id 与 memory.audit 的逐日意图
+是否对应(尤其 trim 的部分成交与 STALE 撤单), 并按 §6 的障碍统计决定是否需要放宽 `admit_checks` 或
+`lock_budget_frac`; 若出现停牌/缺行导致 STALE 分支首次触发, 需回报实际撤单与保留的未完成退出委托。
+
+
+**R1 补充 · 执行障碍压力测试(用于决定段间是否沿用本版)**
+同一区间/同一逻辑, 只改执行假设(dual | flat, 净收益%/夏普): 基线 +1.175/0.602 | +0.084/0.072;
+参与率 5% 与 3% 结果不变(步长最大约 12.5 万元, 远小于 20 日均额 14.5 亿元, 参与率不 binding);
+滑点 10bp +0.962/0.498 | -0.519/-0.254; 费率 2× +1.035/0.533 | -0.337/-0.156; 费用为 0
++1.320/0.671 | +0.498/0.296; 派息不入账 -2.154/-0.790 | -3.235/-1.286。
+→ dual 在所有假设下均优于 flat, 且零费用时仍领先 0.82pp, 说明优势来自"区分旧仓/新增 + T+1 承诺上限",
+而非单纯省手续费。据此**正式段沿用本版逻辑与参数**(保守端取值), 段末只按披露证据决定是否放宽
+`admit_checks`/`lock_budget_frac`, 不在段内改代码。
+执行文件修改后再次 run_backtest(无参) 通过: `execution_verified=true`, 累计 2 次执行验证。
+
+
+**R1 收尾 · 交付状态与已知边界**
+- 交付文件: strategy.py(非对称双轨 CORE + 账户/台账回调)、backtest.py(`finlab.sdk.launch("strategy.py","params.json")`)、
+  params.json(提交取 mode=dual, 保守端参数)、RESEARCH.md(证据可信度/失效条件、双轨规则、对照与压力测试、
+  核对记录、机会数与局限)、CHANGELOG.md(本记录)。
+- 最终 run_backtest(无参) 第三次通过: `execution_verified=true`; 回执仍不披露平台研发期评分, 因此 §4 的
+  收益/夏普/回撤全部来自我自己在隔离环境用已披露 145 日面板写的模拟器, 不与平台指标混同。
+- 已知边界并保留给正式段核对: (1) 每次回调 4 次桥接查询(daily/index_daily/adj_factor/stk_limit, 各 ≤200 行),
+  单回调耗时远低于 20s 上限; 若平台收紧时限, 首选降级为"只查 daily+index_daily, 复权因子与涨跌停按 memory 沿用",
+  已在 memory 里保留 last_factor/last_close 以支持该降级; (2) `mode="flat"` 仅在研究对照时使用, 其卖出委托
+  不做可卖量钳制, 正式段**不会**提交该模式, 因此不会向平台发出超出 `available_positions` 的卖单;
+  (3) 提交版 dual 的所有卖单数量都以 `pos - pend_sell` 与 `sellable` 取小, 天然满足 T+1;
+  (4) 公司行为若以股数而非现金入账, `book.avg_cost` 的复权成本口径需在段末按 trades.csv 重核。
+- 段间计划: 每段结束用 metrics.json/equity.csv/orders.csv/trades.csv 与 memory.audit、memory.unlock_events、
+  memory.orders 逐笔核对(尤其 trim 的部分成交与被 T+1 推迟的退出), 并只在该证据出现后调参。
+

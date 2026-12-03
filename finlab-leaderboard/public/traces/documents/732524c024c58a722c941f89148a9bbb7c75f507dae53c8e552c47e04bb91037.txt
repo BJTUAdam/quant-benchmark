@@ -1,0 +1,58 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮次 R1（正式段开始前，披露边界 2400-10-10）— 首版提交
+
+- 交付：strategy.py（BUILD→NORMAL→REDUCE→WAIT→RECOVER 状态机，风险贡献分解减仓、
+  成交对账、流动性/T+1 额度、分步恢复与已用额度记忆）、backtest.py（finlab.sdk.launch）、
+  params.json（dd_trigger=0.06, reduce_frac=0.5, alloc_mode=risk_contrib, rec_mode=step,
+  rec_steps=4, rec_gap=5, quiet_days=3, max_weight=0.30, participation=0.15）、RESEARCH.md。
+- 使用证据：daily/adj_factor/stk_limit/trade_cal/index_daily 全研发期查询（183 交易日×8 票，
+  无缺失；公司行为 6~8 月；涨停封锁集中在 2400-09-26~10-08；无跌停封锁）。
+- 对照完成于研发期本地回测（同窗口/同初始资金/同费用滑点/同触发逻辑）：
+  risk_contrib vs liquidity vs proportional × step vs full × trig{0.05,0.06,0.07}，
+  选定 risk_contrib+step@6%（30.04% / 夏普2.12 / 最大回撤-6.42%，2 期触发，0 阻断）。
+- 错误修复：初始查询 start_date=24000101 早于披露起点 2400-01-02 触发 TIME_RANGE_EXCEEDED，
+  改为合规边界；研究脚本两处实现缺陷（重复指标调用、nonlocal 峰值）已修复，未原样重试。
+- memory：schema=1，全新初始化；无历史账户/未完成订单需兼容。跨段保留
+  peak/px_pk/tasks/rec_plan/rec_left/rec_used/flow/episodes/audit/diag（均有界 JSON）。
+- 平台执行验证：run_backtest（无参）通过，execution_verified=true；正式段七段指标待段末回填。
+
+
+## 正式段1后维护轮次 R2（披露边界 2401-01-06）— 逻辑修正 + 调参
+
+- 使用的已披露证据：`reports/segment_1/{metrics,equity,orders,trades,benchmark}.csv`
+  （段1净收益 -3.876%、夏普 -1.02、最大回撤 -8.185%、超额 +1.692%）；
+  新增查询 data/query_01_001.json（daily 2400-10-10~2401-01-03，488 行）、
+  query_01_002.json（adj_factor）、query_01_003.json（stk_limit），全部在披露范围内，
+  本轮无 TIME_RANGE_EXCEEDED。
+- 复盘结论（研究复算逐笔匹配平台订单）：R1 的"待减仓数量"只依赖 on_trade 回执归账；
+  段1 中归账未生效 → target-filled 永不归零 → 2400-11-25/26 反复重挂卖单把 6 只票全部卖光
+  （600030.SH 按目标 300 股连卖 15 天：订单 8723ffae→…→bf6d786d），实际卖出 ≈74.3 万 vs
+  预算 48.3 万；REDUCE 永不结束 → 无 WAIT/RECOVER → 段末只剩 000858.SZ 800 股 + 现金，
+  恢复额度 0。复算指标 -4.02%/-1.07/-8.17% 与平台 -3.88%/-1.02/-8.19% 吻合，口径已标定。
+- 逻辑修正（strategy.py，v2）：①成交对账主证据改为账户持仓变化，on_trade 累计流为次证据
+  （取较大值），回执缺失/重复都不影响收敛；②任务记录触发时持仓 pos0 与目标水平
+  lvl=max(0,pos0-target)，可新增额度 = min(target-filled, 当前持仓-lvl, T+1可卖, 参与率×ADV)
+  → 只有实际成交才减少待减仓量，且永不卖穿目标水平；③REDUCE 看门狗 reduce_max_days=8，
+  到期收口并写 unfinished（未完成减仓）；RECOVER 增加 rec_deadline 兜底；
+  ④恢复额度改为"目标敞口-当前持仓"缺口口径（与建仓同 1/8 切片），分 rec_steps 批放行，
+  已用额度 rec_used 按成交量入账并跨段保留；⑤建仓增加一手门槛与完成条件
+  （600519.SH 一手≈15 万 > 12.3 万切片，段1因此闲置约 13% 权益，记录在 diag）。
+- 调参（params.json）：dd_trigger 0.06→0.05（段1触发时 dd 已 -7.7%，隔日撮合放大损失；
+  v2 对照 SEG 窗口 -3.71%/-7.88% vs 0.06 的 -4.95%/-9.06%）；rec_steps 4→3、rec_gap 5→4；
+  新增 reduce_max_days=8、exposure_target=0.985；alloc_mode=risk_contrib、rec_mode=step、
+  max_weight=0.30、participation=0.15 保留（§4/§8 对照依据不变）。
+- 对照仍在同一撮合假设下完成（同行情范围/初始 100 万/费用+2bp/NextOpen/T+1/15% 参与率）：
+  risk_contrib vs liquidity vs proportional、step vs full、trig{0.045,0.05,0.06}、
+  rf{0.4,0.5,0.6}、切片 1/8 vs 重铺 7 票、无减仓基线，结果与取舍见 RESEARCH.md §8。
+- memory 兼容：schema 1→2 迁移不抹除状态——保留现金/持仓/仍有效 GTC 订单/flow/episodes；
+  旧任务按当前持仓重建 pos0/lvl 并标记 legacy（不重复卖出已完成的退出），
+  段1末的卡死 REDUCE 在首决策即收口进 WAIT→RECOVER（已用历史末 4 个交易日做注入演练）。
+  新增键：tasks[*].{pos0,lvl,legacy}、rec_lvl、rec_deadline、reduce_days、names、hold_days、
+  n_trade_ev；audit≤90、diag≤60、hist≤30/票、episodes≤12，均为有界 JSON。
+- 平台执行验证：修改执行文件后 run_backtest（无参）通过，execution_verified=true；
+  未出现 STRATEGY_CALLBACK_FAILED/TIMEOUT、MEMORY_NOT_JSON_SAFE、ENGINE_OUT_OF_MEMORY。
+  段2~段7 指标待正式运行后在 RESEARCH.md §6 回填。
+

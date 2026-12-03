@@ -1,0 +1,49 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## R1 — 研发期首版（正式段未运行）
+
+### 交付
+
+- 写入 `strategy.py`、`params.json`、`RESEARCH.md`；保留 `backtest.py` 官方 `finlab.sdk.launch` 入口。
+- `run_backtest` 无参执行通过两次：一次首版接口，一次残余处置/撤单逻辑修正后。该验证只确认可运行，不给出平台研究期收益指标。
+
+### 数据与查询修正
+
+- 使用 `fut_daily` 查询 `FU2409.SHF`、`LU2409.INE`、`FU2410.SHF`、`LU2410.INE` 在披露范围 `[2400-01-02, 2400-08-08)` 内的日线。
+- 初测 `start_date=24000101` 触发 `TIME_RANGE_EXCEEDED`；改为 `start_date=24000102` 后成功。未通过换接口、省略日期或修改 URL 扩大范围。
+- 关键 request_id：
+  - FU2409: `2bcd67b115bc4777a96d0bc376c7bbe7`
+  - LU2409: `124dd19cc14b48958df208677aa4e5ee`
+  - FU2410: `7e59a21b060c4c7d9a9eeebb27a451cb`
+  - LU2410: `7fa25972efd9415296b794d906a132a3`
+  - 24000807 当日快照: `48e752450b1f4fa3948a598d8ae7cb04`
+
+### 策略逻辑决定
+
+- 交易范围限定为 `runtime_profile.json` 已绑定的 FU/LU 真实挂牌合约；连续合约/品种池代号不下单。
+- 组合信号采用同到期月 FU/LU 价差的 MA(3,10) 短线趋势，而非均值回归；研发对照中后者在已披露窗口多数亏损。
+- 每腿分别记录 `market_state`（有量/零量/缺行/到期/未知）与 `match_evidence`（confirmed/confirmed_unavailable/unknown）。
+- 下单前若必要腿缺行、零量或资格未知，暂停新增组合并继续管理旧仓。
+- 合法提交后若出现单腿先成交：登记未对冲手数、剩余委托、提交 bar_seq 与处置状态；暂停新增组合，先撤/等待再关闭残余。
+- 默认 `mode=confidence`、`required_confidence=4`、`max_pending_bars=3`、`wait_days=2`。等待方案保留为参数切换。
+
+### 两方案对照依据
+
+- 相同行情范围、初始资金 1,000,000、每腿 2 手、费用 0、风险上限和 MA(3,10) 信号。
+- FU2410/LU2410：
+  - 置信度门槛：净收益 1.046%，Sharpe 2.247，最大回撤 0.2725%，1 次单腿先成交，1 次撤单，残余暴露 1 天，下单前暂停 10 次。
+  - 等待时间：净收益 1.116%，Sharpe 2.194，最大回撤 0.2723%，本地未触发撤单/单腿事件，残余 0 天。
+- FU2409/LU2409：
+  - 置信度门槛：净收益 0.780%，Sharpe 1.583，最大回撤 0.4096%，1 次单腿先成交，残余 1 天。
+  - 等待时间：净收益 0.760%，Sharpe 1.326，最大回撤 0.4097%，残余 3 天。
+- 选择置信度门槛作为首版：对主候选 2410 的 Sharpe 略优且更符合题目对日线缺失/单腿成交的风险处置目标；对 2409 降低 Sharpe 与残余暴露。
+
+### memory 兼容
+
+- schema=1，顶层 dict。字段有界：`spread_hist` 最大 160，`diagnostics` 各类最大 40，`orders` 最大 80，`last_trades` 最大 50。
+- 数值转 Python `int/float`，日期转字符串；缺失值使用 `None`。
+- `initialize` 只 `setdefault`，不清空跨段现金、持仓、未完成订单和旧 memory。
+- 若重启后丢失 `pending_pair` 但存在持仓/未完成订单，会从真实账户与 active order 保守重建 `residual/closing` 状态，下一根 bar 优先处置，不新增组合。

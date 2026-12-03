@@ -1,0 +1,14 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发轮次 1（首版交付）
+
+- 数据：stk_mins 1min，000001.SZ，已披露 [2398-01-04, 2398-08-10) 共 34,704 根/144 日。
+- 决策：采用分两步建仓为默认（params.two_step=true），一次建仓保留为对照开关。
+- 参数：lookback=20 日、retrace_bars=3、retrace_depth=0.6、no_pullback_bars=30、max_weight=0.5、stop=0.02、max_hold_days=10、last_entry=14:45。
+- 本地对照：一次建仓 -0.90%/MDD 4.09%；分两步 -1.16%/MDD 2.77%；信号仅 3–4 次完整入场。
+- 修复：BACKTEST_FAILED×2 —— 卖出改用 available_positions（T+1），EXITING 继续挂单；第三次验证通过。
+- memory：schema=1，新增字段 state/ref/plow/rbars/nopb/add_ok/entry_px/entry_day/used_day/planned/day_close/log，全部为 JSON 安全原生类型；跨段延续探测仓状态与追加资格。
+

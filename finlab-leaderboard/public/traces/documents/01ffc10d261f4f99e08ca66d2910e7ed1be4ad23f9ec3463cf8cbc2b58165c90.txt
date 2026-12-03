@@ -1,0 +1,15 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期 R0（虚拟日至 2400-08-07）
+
+- 首版策略：主力合约（按当日 vol）+ 10 日动量定向 + 动态保证金容量缩量。
+- 容量：动态 `equity*0.9 - margin_used` 为主，静态 `init*0.4` 作对照记录；buffer 10%，名义敞口上限 50%。
+- 静态参数来源：runtime_profile.json（mult=10，margin_ratio 按合约 0.11~0.20，expiry 逐合约）。
+- 数据：fut_daily 全合约 145 个交易日；fut_basic 报 PARAMETER_NOT_REPLAYABLE，改用绑定元信息。
+- 本地对照：STATIC vs DYNAMIC 均 +2.39%、Sharpe 0.54、MDD 4.58%，当前敞口下容量未受限。
+- memory schema=2：price_hist/avg_cost/last_dom/cap_log/order_events，JSON 安全，跨段延续；initialize 内含迁移。
+- run_backtest 执行验证通过。未改动撮合/费用假设（绑定全 0）。
+

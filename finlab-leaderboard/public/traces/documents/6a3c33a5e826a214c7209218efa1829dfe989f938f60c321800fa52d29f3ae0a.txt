@@ -1,0 +1,15 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 轮次 1（研发期首版，2400-10-09 时点）
+
+- 新建策略：r1<-3% 且 dev<-2% 且 adv20>2e5 千元触发反转事件；dev 升序排序；目标持仓 4，单仓 20% 权益。
+- 退出：持有≥5日或 dev>+0.5%；FIFO 批次卖出；T+1 与 available_positions 约束；额度不足时保留批次递延。
+- 换手预算：equity×30%，买卖合计；先预留 15% 退出额度再分配给新入场；ledger 按日核销。
+- memory schema v1：events/batches/exit_queue/ledger/pending_entries，可 JSON 序列化，跨段延续。
+- 数据修复：查询起点 24000101 早于披露起点 2400-01-02 触发 TIME_RANGE_EXCEEDED；改 24000102。
+- 研究回测（自算）：+6.5%、Sharpe 2.66、MDD -0.78%，14 笔入场 1 笔额度拒绝。
+- run_backtest 验证通过（可执行）。
+
