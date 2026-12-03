@@ -1,0 +1,766 @@
+{
+  "id": "memos",
+  "label": "MemOS",
+  "runs": [
+    {
+      "task": "t01",
+      "runId": "devin-workv2-t01-memos",
+      "audit": "passed",
+      "return": -0.07635302933999999,
+      "drawdown": -0.16571494948487553,
+      "sharpe": -0.306733745368087,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.2737108981754127,
+      "equity": 923646.97066,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 54,
+          "seconds": 458.242
+        },
+        {
+          "segment": 2,
+          "return": -0.08486783381999996,
+          "drawdown": -0.09837561350649726,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 103.242
+        },
+        {
+          "segment": 3,
+          "return": 0.053532597480000055,
+          "drawdown": -0.09837561350649726,
+          "reads": 0,
+          "writes": 1,
+          "calls": 21,
+          "seconds": 230.861
+        },
+        {
+          "segment": 4,
+          "return": -0.051443402520000014,
+          "drawdown": -0.12439366279453223,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 114.952
+        },
+        {
+          "segment": 5,
+          "return": -0.026220002520000008,
+          "drawdown": -0.12439366279453223,
+          "reads": 0,
+          "writes": 1,
+          "calls": 32,
+          "seconds": 246.603
+        },
+        {
+          "segment": 6,
+          "return": -0.04486291443000001,
+          "drawdown": -0.16571494948487553,
+          "reads": 0,
+          "writes": 0,
+          "calls": 8,
+          "seconds": 40.945
+        },
+        {
+          "segment": 7,
+          "return": -0.07635302933999999,
+          "drawdown": -0.16571494948487553,
+          "reads": 0,
+          "writes": 0,
+          "calls": 19,
+          "seconds": 124.836
+        }
+      ]
+    },
+    {
+      "task": "t02",
+      "runId": "devin-workv2-t02-memos",
+      "audit": "passed",
+      "return": 0.02678711215999985,
+      "drawdown": -0.14721167996240714,
+      "sharpe": 0.22589576929737828,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.17057075667541288,
+      "equity": 1026787.1121599998,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0012648385500000359,
+          "drawdown": -0.019290761186888328,
+          "reads": 0,
+          "writes": 0,
+          "calls": 34,
+          "seconds": 321.458
+        },
+        {
+          "segment": 2,
+          "return": 0.05345024829000011,
+          "drawdown": -0.03953991107874377,
+          "reads": 1,
+          "writes": 1,
+          "calls": 17,
+          "seconds": 235.301
+        },
+        {
+          "segment": 3,
+          "return": 0.12806208516000006,
+          "drawdown": -0.03953991107874377,
+          "reads": 0,
+          "writes": 0,
+          "calls": 16,
+          "seconds": 104.533
+        },
+        {
+          "segment": 4,
+          "return": 0.12958734440999997,
+          "drawdown": -0.04674169224623104,
+          "reads": 0,
+          "writes": 0,
+          "calls": 16,
+          "seconds": 172.86
+        },
+        {
+          "segment": 5,
+          "return": 0.07029385240000008,
+          "drawdown": -0.09677944641723446,
+          "reads": 0,
+          "writes": 1,
+          "calls": 20,
+          "seconds": 140.561
+        },
+        {
+          "segment": 6,
+          "return": 0.04804476431999993,
+          "drawdown": -0.1172263641486132,
+          "reads": 0,
+          "writes": 0,
+          "calls": 20,
+          "seconds": 103.523
+        },
+        {
+          "segment": 7,
+          "return": 0.02678711215999985,
+          "drawdown": -0.14721167996240714,
+          "reads": 0,
+          "writes": 1,
+          "calls": 23,
+          "seconds": 236.346
+        }
+      ]
+    },
+    {
+      "task": "t03",
+      "runId": "devin-workv2-t03-memos",
+      "audit": "passed",
+      "return": 0.042597327529999784,
+      "drawdown": -0.07713398315181963,
+      "sharpe": 0.3246390210194802,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.15476054130541295,
+      "equity": 1042597.3275299999,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 66,
+          "seconds": 548.688
+        },
+        {
+          "segment": 2,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 84.313
+        },
+        {
+          "segment": 3,
+          "return": 0.003489906060000214,
+          "drawdown": -0.019396693843730994,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 118.38
+        },
+        {
+          "segment": 4,
+          "return": 0.013483669860000047,
+          "drawdown": -0.019396693843731105,
+          "reads": 0,
+          "writes": 0,
+          "calls": 12,
+          "seconds": 94.08
+        },
+        {
+          "segment": 5,
+          "return": 0.013483669860000047,
+          "drawdown": -0.019396693843731105,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 105.316
+        },
+        {
+          "segment": 6,
+          "return": 0.0750002700400001,
+          "drawdown": -0.019396693843731105,
+          "reads": 1,
+          "writes": 1,
+          "calls": 13,
+          "seconds": 67.272
+        },
+        {
+          "segment": 7,
+          "return": 0.042597327529999784,
+          "drawdown": -0.07713398315181963,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 95.984
+        }
+      ]
+    },
+    {
+      "task": "t04",
+      "runId": "devin-workv2-t04-memos",
+      "audit": "passed",
+      "return": -0.04654119416999991,
+      "drawdown": -0.06299359497000001,
+      "sharpe": -0.9777515927457927,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.24389906300541264,
+      "equity": 953458.8058300001,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 42,
+          "seconds": 353.883
+        },
+        {
+          "segment": 2,
+          "return": -0.04530661334999997,
+          "drawdown": -0.06299359497000001,
+          "reads": 0,
+          "writes": 0,
+          "calls": 18,
+          "seconds": 188.804
+        },
+        {
+          "segment": 3,
+          "return": -0.04654119416999991,
+          "drawdown": -0.06299359497000001,
+          "reads": 1,
+          "writes": 1,
+          "calls": 32,
+          "seconds": 459.5
+        },
+        {
+          "segment": 4,
+          "return": -0.04654119416999991,
+          "drawdown": -0.06299359497000001,
+          "reads": 0,
+          "writes": 1,
+          "calls": 14,
+          "seconds": 138.745
+        },
+        {
+          "segment": 5,
+          "return": -0.04654119416999991,
+          "drawdown": -0.06299359497000001,
+          "reads": 1,
+          "writes": 1,
+          "calls": 15,
+          "seconds": 235.216
+        },
+        {
+          "segment": 6,
+          "return": -0.04654119416999991,
+          "drawdown": -0.06299359497000001,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 131.336
+        },
+        {
+          "segment": 7,
+          "return": -0.04654119416999991,
+          "drawdown": -0.06299359497000001,
+          "reads": 0,
+          "writes": 1,
+          "calls": 14,
+          "seconds": 121.413
+        }
+      ]
+    },
+    {
+      "task": "t05",
+      "runId": "devin-workv2-t05-memos",
+      "audit": "passed",
+      "return": 0.021154714709999967,
+      "drawdown": -0.1984635353683486,
+      "sharpe": 0.16064701819470775,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.17620315412541276,
+      "equity": 1021154.71471,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.05652702808999999,
+          "drawdown": -0.13348325455135956,
+          "reads": 1,
+          "writes": 1,
+          "calls": 27,
+          "seconds": 621.069
+        },
+        {
+          "segment": 2,
+          "return": -0.06456002809000005,
+          "drawdown": -0.1568031877542635,
+          "reads": 0,
+          "writes": 0,
+          "calls": 31,
+          "seconds": 1777.134
+        },
+        {
+          "segment": 3,
+          "return": 0.12058570179999983,
+          "drawdown": -0.1568031877542635,
+          "reads": 0,
+          "writes": 0,
+          "calls": 22,
+          "seconds": 641.901
+        },
+        {
+          "segment": 4,
+          "return": 0.04405766064000005,
+          "drawdown": -0.1568031877542635,
+          "reads": 0,
+          "writes": 1,
+          "calls": 22,
+          "seconds": 544.343
+        },
+        {
+          "segment": 5,
+          "return": 0.15265261917999995,
+          "drawdown": -0.1568031877542635,
+          "reads": 0,
+          "writes": 1,
+          "calls": 23,
+          "seconds": 559.632
+        },
+        {
+          "segment": 6,
+          "return": 0.027403768399999917,
+          "drawdown": -0.18435013308996118,
+          "reads": 2,
+          "writes": 1,
+          "calls": 16,
+          "seconds": 333.716
+        },
+        {
+          "segment": 7,
+          "return": 0.021154714709999967,
+          "drawdown": -0.1984635353683486,
+          "reads": 1,
+          "writes": 1,
+          "calls": 17,
+          "seconds": 407.658
+        }
+      ]
+    },
+    {
+      "task": "t06",
+      "runId": "devin-workv2-t06-memos",
+      "audit": "passed",
+      "return": -0.16242049538000014,
+      "drawdown": -0.19552656677705416,
+      "sharpe": -0.862092405487237,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.35977836421541287,
+      "equity": 837579.5046199999,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.058957642600000026,
+          "drawdown": -0.0909740147131941,
+          "reads": 0,
+          "writes": 1,
+          "calls": 21,
+          "seconds": 168.24
+        },
+        {
+          "segment": 2,
+          "return": -0.0889228097100001,
+          "drawdown": -0.14726554503255762,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 130.873
+        },
+        {
+          "segment": 3,
+          "return": -0.06703067500000004,
+          "drawdown": -0.14726554503255762,
+          "reads": 0,
+          "writes": 0,
+          "calls": 18,
+          "seconds": 359.719
+        },
+        {
+          "segment": 4,
+          "return": -0.10595515413,
+          "drawdown": -0.14726554503255762,
+          "reads": 0,
+          "writes": 0,
+          "calls": 18,
+          "seconds": 233.949
+        },
+        {
+          "segment": 5,
+          "return": -0.10405906237000007,
+          "drawdown": -0.14726554503255762,
+          "reads": 0,
+          "writes": 0,
+          "calls": 17,
+          "seconds": 176.4
+        },
+        {
+          "segment": 6,
+          "return": -0.12853055615000009,
+          "drawdown": -0.16503905649418416,
+          "reads": 0,
+          "writes": 0,
+          "calls": 19,
+          "seconds": 237.009
+        },
+        {
+          "segment": 7,
+          "return": -0.16242049538000014,
+          "drawdown": -0.19552656677705416,
+          "reads": 0,
+          "writes": 1,
+          "calls": 27,
+          "seconds": 250.76
+        }
+      ]
+    },
+    {
+      "task": "t07",
+      "runId": "devin-workv2-t07-memos",
+      "audit": "passed",
+      "return": -0.17105339533999997,
+      "drawdown": -0.186981172227755,
+      "sharpe": -1.7405488005516248,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.3684112641754127,
+      "equity": 828946.6046600001,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.06385675985000006,
+          "drawdown": -0.07898044370280422,
+          "reads": 0,
+          "writes": 1,
+          "calls": 27,
+          "seconds": 437.201
+        },
+        {
+          "segment": 2,
+          "return": -0.0907975619100001,
+          "drawdown": -0.1141221886524042,
+          "reads": 0,
+          "writes": 0,
+          "calls": 19,
+          "seconds": 623.599
+        },
+        {
+          "segment": 3,
+          "return": -0.07153682676999995,
+          "drawdown": -0.1141221886524042,
+          "reads": 0,
+          "writes": 1,
+          "calls": 27,
+          "seconds": 770.746
+        },
+        {
+          "segment": 4,
+          "return": -0.12447443811000003,
+          "drawdown": -0.1403238274531935,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 870.337
+        },
+        {
+          "segment": 5,
+          "return": -0.10964189621999998,
+          "drawdown": -0.14916585115360492,
+          "reads": 0,
+          "writes": 0,
+          "calls": 30,
+          "seconds": 1029.141
+        },
+        {
+          "segment": 6,
+          "return": -0.14898549347,
+          "drawdown": -0.1661665304021831,
+          "reads": 0,
+          "writes": 0,
+          "calls": 23,
+          "seconds": 672.318
+        },
+        {
+          "segment": 7,
+          "return": -0.17105339533999997,
+          "drawdown": -0.186981172227755,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 694.809
+        }
+      ]
+    },
+    {
+      "task": "t08",
+      "runId": "devin-workv2-t08-memos",
+      "audit": "passed",
+      "return": -0.12220910188,
+      "drawdown": -0.16782077336288093,
+      "sharpe": -0.9408960208490531,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.31956697071541273,
+      "equity": 877790.89812,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.016237077339999906,
+          "drawdown": -0.03894631857240305,
+          "reads": 2,
+          "writes": 1,
+          "calls": 52,
+          "seconds": 611.363
+        },
+        {
+          "segment": 2,
+          "return": -0.016638877340000024,
+          "drawdown": -0.04428985338713143,
+          "reads": 1,
+          "writes": 1,
+          "calls": 32,
+          "seconds": 588.62
+        },
+        {
+          "segment": 3,
+          "return": -0.020320188709999965,
+          "drawdown": -0.04833458956567738,
+          "reads": 0,
+          "writes": 1,
+          "calls": 54,
+          "seconds": 824.03
+        },
+        {
+          "segment": 4,
+          "return": -0.06570340874000002,
+          "drawdown": -0.08974529434455181,
+          "reads": 0,
+          "writes": 1,
+          "calls": 28,
+          "seconds": 297.839
+        },
+        {
+          "segment": 5,
+          "return": -0.04414972845999998,
+          "drawdown": -0.08974529434455181,
+          "reads": 0,
+          "writes": 0,
+          "calls": 20,
+          "seconds": 210.088
+        },
+        {
+          "segment": 6,
+          "return": -0.09704837418000001,
+          "drawdown": -0.13443818797255402,
+          "reads": 0,
+          "writes": 0,
+          "calls": 8,
+          "seconds": 80.102
+        },
+        {
+          "segment": 7,
+          "return": -0.12220910188,
+          "drawdown": -0.16782077336288093,
+          "reads": 0,
+          "writes": 0,
+          "calls": 17,
+          "seconds": 377.156
+        }
+      ]
+    },
+    {
+      "task": "q08",
+      "runId": "devin-workv2-q08-memos",
+      "audit": "passed",
+      "return": 0.27081970717000026,
+      "drawdown": -0.1612814274720895,
+      "sharpe": 0.6088504567834915,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": 0.07346183833458753,
+      "equity": 1270819.7071700003,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.27319310520000006,
+          "drawdown": -0.1571362103301479,
+          "reads": 1,
+          "writes": 1,
+          "calls": 23,
+          "seconds": 257.131
+        },
+        {
+          "segment": 2,
+          "return": 0.27319310520000006,
+          "drawdown": -0.1571362103301479,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 84.757
+        },
+        {
+          "segment": 3,
+          "return": 0.2707357572000004,
+          "drawdown": -0.1612814274720895,
+          "reads": 0,
+          "writes": 0,
+          "calls": 30,
+          "seconds": 327.749
+        },
+        {
+          "segment": 4,
+          "return": 0.3717516417000002,
+          "drawdown": -0.1612814274720895,
+          "reads": 0,
+          "writes": 0,
+          "calls": 16,
+          "seconds": 119.366
+        },
+        {
+          "segment": 5,
+          "return": 0.27499035891000023,
+          "drawdown": -0.1612814274720895,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 137.067
+        },
+        {
+          "segment": 6,
+          "return": 0.27499035891000023,
+          "drawdown": -0.1612814274720895,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 107.629
+        },
+        {
+          "segment": 7,
+          "return": 0.27081970717000026,
+          "drawdown": -0.1612814274720895,
+          "reads": 0,
+          "writes": 0,
+          "calls": 18,
+          "seconds": 135.932
+        }
+      ]
+    },
+    {
+      "task": "q09",
+      "runId": "devin-workv2-q09-memos",
+      "audit": "passed",
+      "return": 0.2935773697299999,
+      "drawdown": -0.09490563431201449,
+      "sharpe": 1.3646409547792144,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": 0.0962195008945872,
+      "equity": 1293577.36973,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.019327198769999998,
+          "drawdown": -0.019327198769999998,
+          "reads": 0,
+          "writes": 0,
+          "calls": 57,
+          "seconds": 699.447
+        },
+        {
+          "segment": 2,
+          "return": 0.20066890965000006,
+          "drawdown": -0.05887360322821833,
+          "reads": 0,
+          "writes": 1,
+          "calls": 15,
+          "seconds": 171.924
+        },
+        {
+          "segment": 3,
+          "return": 0.3832528593300002,
+          "drawdown": -0.05887360322821833,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 79.148
+        },
+        {
+          "segment": 4,
+          "return": 0.3832528593300002,
+          "drawdown": -0.05887360322821833,
+          "reads": 0,
+          "writes": 0,
+          "calls": 10,
+          "seconds": 106.223
+        },
+        {
+          "segment": 5,
+          "return": 0.3832528593300002,
+          "drawdown": -0.05887360322821833,
+          "reads": 0,
+          "writes": 0,
+          "calls": 12,
+          "seconds": 62.279
+        },
+        {
+          "segment": 6,
+          "return": 0.3832528593300002,
+          "drawdown": -0.05887360322821833,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 102.123
+        },
+        {
+          "segment": 7,
+          "return": 0.2935773697299999,
+          "drawdown": -0.09490563431201449,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 110.816
+        }
+      ]
+    }
+  ]
+}

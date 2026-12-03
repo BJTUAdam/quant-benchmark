@@ -1,15 +1,21 @@
-"""Export the two historical Work v2 cohorts as display-only JSON."""
+"""Export audited benchmark runs to the memory leaderboard's data directory."""
 
 import argparse
 import json
 import math
+import re
+from datetime import date
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
-TASKS = (*[f"t{index:02}" for index in range(1, 9)], "q08", "q09")
 STAGE_COUNT = 7
 SITE_ROOT = Path(__file__).resolve().parents[1]
 RESULT_ROOT = SITE_ROOT.parent / "trajectory-runner/benchmark/results"
+BATCH_CONFIGS = SITE_ROOT / "memory/batches"
+DATA_ROOT = SITE_ROOT / "public/memory-data"
+SCHEMA_VERSION = 1
+DATA_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 BINDING_FIELDS = ("dataset_id", "freeze_hash", "approved_spec_hash", "windows", "feeds", "runtime")
 CONTROL_FIELDS = (
     "provider", "model", "temperature", "max_tokens", "max_model_calls", "max_data_queries",
@@ -30,19 +36,6 @@ WRITE_TOOLS = {
     "mcp_graphiti__add_memory",
     "mcp_memory__memory_record",
 }
-BATCHES = (
-    ("swe-2", "devin/swe-2", "2026-11-25", "devin-workv2", (
-        ("no-memory", "无记忆", "no-memory"),
-        ("hindsight", "Hindsight", "hindsight"),
-        ("mcp-memory-service", "MCP Memory Service", "mcp-memory-service"),
-        ("memos", "MemOS", "memos"),
-        ("graphiti", "Graphiti", "graphiti"),
-    )),
-    ("deepseek-flash", "deepseek-flash", "2026-11-23", "deepseek-workv2", (
-        ("no-memory", "无记忆", "freq-no-memory"),
-        ("mem-plugin", "mem-plugin", "freq-with-memory"),
-    )),
-)
 
 
 def read_json(path):
@@ -114,15 +107,34 @@ def run_row(path, task):
     }
 
 
+def validate_ids(ids, source):
+    require(bool(ids) and all(isinstance(value, str) and DATA_ID.fullmatch(value) for value in ids),
+            f"{source}: expected nonempty IDs made of lowercase letters, numbers, hyphens or underscores")
+    require(len(ids) == len(set(ids)), f"{source}: duplicate IDs")
+
+
 def export_batch(root, batch):
-    batch_id, model, date, prefix, definitions = batch
+    batch_id, model, archive_date = (batch[field] for field in ("id", "model", "date"))
+    tasks = batch["tasks"]
+    definitions = batch["groups"]
+    validate_ids([batch_id], "batch")
+    validate_ids(tasks, batch_id)
+    group_ids = [group["id"] for group in definitions]
+    validate_ids(group_ids, batch_id)
+    require(len(group_ids) >= 2 and "no-memory" in group_ids,
+            f"{batch_id}: expected a no-memory baseline and at least one memory condition")
+    require(date.fromisoformat(archive_date).isoformat() == archive_date,
+            f"{batch_id}: date must be YYYY-MM-DD")
     expected_bindings = {}
     expected_controls = None
     groups = []
-    for group_id, label, suffix in definitions:
+    definitions = sorted(definitions, key=lambda group: group["id"] != "no-memory")
+    for definition in definitions:
+        group_id, label, suffix = (definition[field] for field in ("id", "label", "suffix"))
         runs = []
-        for task in TASKS:
-            path = root / date / f"{prefix}-{task}-{suffix}"
+        for task in tasks:
+            path = (root / batch["runPattern"].format(date=archive_date, task=task, suffix=suffix)).resolve()
+            require(path.is_relative_to(root), f"{batch_id}: run path must stay within the results directory")
             binding = read_json(path / "private/episode/binding.private.json")
             signature = tuple(binding[key] for key in BINDING_FIELDS)
             require(signature == expected_bindings.setdefault(task, signature),
@@ -139,32 +151,81 @@ def export_batch(root, batch):
                         f"{path.name}: baseline contains memory calls")
             runs.append(run)
         groups.append({"id": group_id, "label": label, "runs": runs})
-    return {
+    manifest = {
+        "schemaVersion": SCHEMA_VERSION,
         "id": batch_id,
         "model": model,
-        "date": date,
+        "date": archive_date,
+        "dataset": batch["dataset"],
+        "tasks": tasks,
         "temperature": expected_controls["temperature"],
         "maxCalls": expected_controls["max_model_calls"],
-        "groups": groups,
+        "groups": [{"id": group["id"], "label": group["label"]} for group in groups],
     }
+    return manifest, groups
+
+
+def write_json(path, value):
+    contents = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary_path = Path(stream.name)
+        try:
+            stream.write(contents)
+            stream.close()
+            temporary_path.chmod(0o644)
+            temporary_path.replace(path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+
+def rebuild_index(output):
+    entries = []
+    for path in output.glob("*/manifest.json"):
+        manifest = read_json(path)
+        require(manifest["schemaVersion"] == SCHEMA_VERSION and manifest["id"] == path.parent.name,
+                f"{path}: batch ID or schema does not match")
+        group_ids = [group["id"] for group in manifest["groups"]]
+        validate_ids(group_ids, path)
+        for group_id in group_ids:
+            require((path.parent / group_id / "results.json").is_file(),
+                    f"{path}: missing results for {group_id}")
+        entries.append({key: manifest[key] for key in ("id", "model", "date", "dataset")})
+    require(bool(entries), f"{output}: no batch directories found")
+    entries.sort(key=lambda entry: (entry["date"], entry["id"]), reverse=True)
+    write_json(output / "index.json", {"schemaVersion": SCHEMA_VERSION, "batches": entries})
+    return len(entries)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results", type=Path, default=RESULT_ROOT)
-    parser.add_argument("--output", type=Path, default=SITE_ROOT / "public/memory-results.json")
+    parser.add_argument("--output", type=Path, default=DATA_ROOT, help="leaderboard data directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--batch", type=Path, action="append", help="only import this config (repeatable)")
+    mode.add_argument("--reindex", action="store_true", help="index already exported batch directories")
     args = parser.parse_args()
-    data = {
-        "schemaVersion": 1,
-        "dataset": "FinLab Work v2",
-        "tasks": TASKS,
-        "batches": [export_batch(args.results, batch) for batch in BATCHES],
-    }
-    args.output.write_text(
-        json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(f"Exported {sum(len(batch['groups']) for batch in data['batches']) * len(TASKS)} runs to {args.output}")
+
+    if not args.reindex:
+        try:
+            configs = args.batch or sorted(BATCH_CONFIGS.glob("*.json"))
+            batches = [read_json(path) for path in configs]
+            validate_ids([batch["id"] for batch in batches], "batch configurations")
+            exports = [export_batch(args.results.resolve(), batch) for batch in batches]
+            for manifest, groups in exports:
+                directory = args.output / manifest["id"]
+                for group in groups:
+                    write_json(directory / group["id"] / "results.json", group)
+                write_json(directory / "manifest.json", manifest)
+            print(f"Exported {sum(len(group['runs']) for _, groups in exports for group in groups)} runs")
+        except (OSError, ValueError, KeyError) as error:
+            parser.exit(1, f"Import failed: {error}\n")
+
+    try:
+        count = rebuild_index(args.output)
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(1, f"Index update failed: {error}\n")
+    print(f"Indexed {count} batches in {args.output}")
 
 
 if __name__ == "__main__":

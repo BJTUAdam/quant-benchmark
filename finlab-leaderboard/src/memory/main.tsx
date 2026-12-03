@@ -2,9 +2,9 @@ import {
   Activity, ArrowDown, ArrowUp, ArrowUpDown, BookOpen, ChartNoAxesColumn, Database, History,
   Info, Layers, ListTree, Minus, Network, Puzzle, Timer, Trophy,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Batch, GroupSummary, Results, colors, decimal, duration, percent, points, summarize } from "./data";
+import { Batch, BatchEntry, GroupSummary, colors, decimal, duration, loadBatch, loadBatchIndex, percent, points, summarize } from "./data";
 import { BatchOverview, BatchPicker } from "./BatchOverview";
 import { TaskDetails } from "./TaskDetails";
 import "./memory.css";
@@ -199,9 +199,9 @@ function Methods() {
       <h1 id="method-title"><BookOpen size={27} aria-hidden="true" />评测方法</h1>
       <dl>
         <dt>题集与对照</dt>
-        <dd>FinLab Work v2 原始十题，t01–t08、q08、q09。每题先研究，再完成七个保留账户状态的正式阶段。同一批中逐题校验数据版本、时间窗口、账户规则和模型预算。</dd>
+        <dd>每批使用自己的题集。首批导入的是 FinLab Work v2 原始十题，t01–t08、q08、q09。每题先研究，再完成七个保留账户状态的正式阶段。同一批中逐题校验数据版本、时间窗口、账户规则和模型预算。</dd>
         <dt>批次</dt>
-        <dd>SWE-2 使用 2026-11-25 的四框架对照，DeepSeek Flash 使用 2026-11-23 的日线频率修复后对照。每一批独立计算名次，暂缺 SWE-2 同批次的 mem-plugin 结果。每个条件每题各取一条历史有效轨迹。</dd>
+        <dd>各批次分别对照自己的无记忆基线，每个条件每题各取一条历史有效轨迹。2026-11-25 的 SWE-2 批次包含四个开源框架，2026-11-23 的 DeepSeek Flash 批次包含日线频率修复后测试的 mem-plugin。</dd>
         <dt>财务指标与单位</dt>
         <dd>取七阶段结束的连续账户结果。收益差以百分点（pp）表示。例如 4% 相对 1% 为 +3 个百分点。最大回撤以负值展示，越接近 0 越浅。市场基准收益来自原始回测报告，和无记忆组的对照指标各自展示。缺失指标显示为“—”。</dd>
         <dt>记忆指标</dt>
@@ -233,19 +233,40 @@ function Design() {
   );
 }
 
-function Leaderboard({ results }: { results: Results }) {
+function Leaderboard({ batches }: { batches: BatchEntry[] }) {
   const [page, setPage] = useState<Page>("ranking");
-  const [batchId, setBatchId] = useState(results.batches[0].id);
-  const [task, setTask] = useState(results.tasks[0]);
-  const [groupId, setGroupId] = useState(results.batches[0].groups[1]?.id ?? "no-memory");
-  const batch = results.batches.find((item) => item.id === batchId) ?? results.batches[0];
-  const taskCount = results.tasks.length;
+  const [batch, setBatch] = useState<Batch | null>(null);
+  const [request, setRequest] = useState<{ entry: BatchEntry } | null>({ entry: batches[0] });
+  const [failed, setFailed] = useState(false);
+  const [task, setTask] = useState("");
+  const [groupId, setGroupId] = useState("");
+  const loadedBatches = useRef(new Map<string, Batch>());
+
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    const { entry } = request;
+    const cached = loadedBatches.current.get(entry.id);
+    const result = cached ? Promise.resolve(cached) : loadBatch(entry, controller.signal);
+    result.then((next) => {
+      if (controller.signal.aborted) return;
+      loadedBatches.current.set(next.id, next);
+      setTask((current) => next.tasks.includes(current) ? current : next.tasks[0]);
+      setGroupId((current) => next.groups.some((group) => group.id === current)
+        ? current : next.groups.find((group) => group.id !== "no-memory")?.id ?? "no-memory");
+      setBatch(next);
+      setRequest(null);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [request]);
 
   function selectBatch(id: string) {
-    const next = results.batches.find((item) => item.id === id);
-    if (!next || next.id === batch.id) return;
-    setBatchId(id);
-    if (!next.groups.some((group) => group.id === groupId)) setGroupId(next.groups[1]?.id ?? "no-memory");
+    const entry = batches.find((item) => item.id === id);
+    if (!entry) return;
+    setFailed(false);
+    setRequest(entry.id === batch?.id ? null : { entry });
   }
 
   function inspectTask(nextTask: string, nextGroup: string) {
@@ -276,43 +297,41 @@ function Leaderboard({ results }: { results: Results }) {
       <main id="content" className="container">
         {page === "ranking" && (
           <>
-            <BatchOverview batch={batch} results={results} onInspect={inspectTask} />
-            <BatchPicker batches={results.batches} batch={batch} onChange={selectBatch} />
-            <Ranking batch={batch} taskCount={taskCount} onInspect={(group) => inspectTask(task, group)} />
-            <TaskDetails batch={batch} tasks={results.tasks} task={task} groupId={groupId}
-              onTaskChange={setTask} onGroupChange={setGroupId} />
+            {batch && <BatchOverview batch={batch} onInspect={inspectTask} />}
+            <BatchPicker batches={batches} batch={batch} onChange={selectBatch} />
+            {request && <p className="loading" role={failed ? "alert" : "status"}>
+              {failed ? `无法加载 ${request.entry.model} 批次，请再次点选重试。` : `正在加载 ${request.entry.model} 批次…`}
+            </p>}
+            {batch && <>
+              <Ranking batch={batch} taskCount={batch.tasks.length} onInspect={(group) => inspectTask(task, group)} />
+              <TaskDetails batch={batch} tasks={batch.tasks} task={task} groupId={groupId}
+                onTaskChange={setTask} onGroupChange={setGroupId} />
+            </>}
           </>
         )}
         {page === "methods" && <Methods />}
         {page === "design" && <Design />}
       </main>
-      <footer className="site-footer">FinLab · Work v2 记忆对照实验</footer>
+      <footer className="site-footer">FinLab · 记忆对照实验</footer>
     </>
   );
 }
 
 function App() {
-  const [results, setResults] = useState<Results | null>(null);
+  const [batches, setBatches] = useState<BatchEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch(`${import.meta.env.BASE_URL}memory-results.json`, { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error("Result file unavailable");
-        return response.json() as Promise<Results>;
-      })
-      .then((data) => {
-        if (data.schemaVersion !== 1 || !data.batches.length) throw new Error("Unknown result format");
-        setResults(data);
-      })
+    loadBatchIndex(controller.signal)
+      .then((entries) => { if (!controller.signal.aborted) setBatches(entries); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, []);
 
-  if (results) return <Leaderboard results={results} />;
+  if (batches) return <Leaderboard batches={batches} />;
   return <main className="container loading" role={failed ? "alert" : "status"}>
-    {failed ? "无法加载榜单数据。请刷新页面重试。" : "正在加载历史评测结果…"}
+    {failed ? "无法加载批次索引。请刷新页面重试。" : "正在加载历史评测批次…"}
   </main>;
 }
 

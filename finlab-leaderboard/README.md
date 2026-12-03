@@ -10,9 +10,31 @@ npm run build
 
 ## 记忆评测榜单
 
-运行 `npm run dev` 后访问 `/memory/`。生产构建会同时输出主榜和 `dist/memory/index.html`。记忆榜用独立入口和 `public/memory-results.json`，包含 Work v2 的 70 条轨迹。SWE-2 批次记录 Hindsight、MCP Memory Service、MemOS、Graphiti 和无记忆组，DeepSeek Flash 批次记录 mem-plugin 和无记忆组。两批各自对照、排名。
+运行 `npm run dev` 后访问 `/memory/`。页面先读批次索引，再按选中的批次加载数据。已收录 Work v2 的 70 条轨迹。SWE-2 批次包含 Hindsight、MCP Memory Service、MemOS、Graphiti 和无记忆组，DeepSeek Flash 批次包含 mem-plugin 和无记忆组。两批各自对照、排名。
 
-从历史产物重新生成数据时，在本目录执行 `python3 memory/import-results.py`。脚本默认读取项目内 `trajectory-runner/benchmark/results` 的 2026-11-25 和 2026-11-23 归档，也可用 `--results` 指定来源。它逐题校验相同的冻结数据和账户规则，只导出同批完成且通过审计的财务、阶段和 MCP 调用计数。已导出的 JSON 可以独立用于部署。
+```text
+public/memory-data/
+├── index.json
+├── 2026-11-25-swe-2/
+│   ├── manifest.json
+│   ├── no-memory/results.json
+│   ├── hindsight/results.json
+│   ├── mcp-memory-service/results.json
+│   ├── memos/results.json
+│   └── graphiti/results.json
+└── 2026-11-23-deepseek-flash/
+    ├── manifest.json
+    ├── no-memory/results.json
+    └── mem-plugin/results.json
+```
+
+新增测试批次时，在 `memory/batches/` 复制一份配置，填写独立的 `id`、模型、日期、题集、题号、运行目录模板 `runPattern` 和记忆条件。模板中的 `{date}`、`{task}`、`{suffix}` 会替换为日期、题号和条件后缀，路径相对于原始结果目录。每批包含对应的 `no-memory` 基线。然后在本目录导入新配置，索引会自动更新。
+
+```bash
+python3 memory/import-results.py --batch memory/batches/你的批次.json
+```
+
+默认从 `trajectory-runner/benchmark/results` 读取原始归档，可用 `--results` 指定来源。省略 `--batch` 会重新导入 `memory/batches/` 中的所有配置。已有导出的批次目录可以直接复制到 `public/memory-data/`，再用 `python3 memory/import-results.py --reindex` 更新索引。导入器逐题校验冻结数据、账户规则和运行配置，仅导出已完成且通过审计的财务、阶段和 MCP 调用计数。生产构建将该数据目录复制到 `dist/memory-data/`。
 
 ## 目录结构
 

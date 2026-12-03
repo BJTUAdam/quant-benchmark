@@ -27,21 +27,61 @@ export type MemoryGroup = {
   runs: Run[];
 };
 
-export type Batch = {
+export type BatchEntry = {
   id: string;
   model: string;
   date: string;
+  dataset: string;
+};
+
+export type Batch = BatchEntry & {
+  tasks: string[];
   temperature: number;
   maxCalls: number;
   groups: MemoryGroup[];
 };
 
-export type Results = {
+type BatchManifest = Omit<Batch, "groups"> & {
   schemaVersion: number;
-  dataset: string;
-  tasks: string[];
-  batches: Batch[];
+  groups: Pick<MemoryGroup, "id" | "label">[];
 };
+
+const pathId = /^[a-z0-9][a-z0-9_-]*$/;
+const dataRoot = `${import.meta.env.BASE_URL}memory-data/`;
+
+async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(`${dataRoot}${path}`, { signal });
+  if (!response.ok) throw new Error(`Memory data unavailable: ${path}`);
+  return response.json() as Promise<T>;
+}
+
+export async function loadBatchIndex(signal: AbortSignal) {
+  const index = await getJson<{ schemaVersion: number; batches: BatchEntry[] }>("index.json", signal);
+  if (index.schemaVersion !== 1 || !Array.isArray(index.batches) || !index.batches.length ||
+      index.batches.some(({ id }) => typeof id !== "string" || !pathId.test(id))) {
+    throw new Error("Invalid memory batch index");
+  }
+  return index.batches;
+}
+
+export async function loadBatch(entry: BatchEntry, signal: AbortSignal): Promise<Batch> {
+  const manifest = await getJson<BatchManifest>(`${entry.id}/manifest.json`, signal);
+  if (manifest.schemaVersion !== 1 || manifest.id !== entry.id || manifest.date !== entry.date ||
+      manifest.model !== entry.model || manifest.dataset !== entry.dataset ||
+      !Array.isArray(manifest.tasks) || !manifest.tasks.length || !Array.isArray(manifest.groups) ||
+      !manifest.groups.some(({ id }) => id === "no-memory") ||
+      manifest.groups.some(({ id }) => typeof id !== "string" || !pathId.test(id))) {
+    throw new Error(`Invalid memory batch manifest: ${entry.id}`);
+  }
+  const groups = await Promise.all(manifest.groups.map(async ({ id, label }) => {
+    const group = await getJson<MemoryGroup>(`${entry.id}/${id}/results.json`, signal);
+    if (group.id !== id || group.label !== label || !Array.isArray(group.runs)) {
+      throw new Error(`Invalid memory condition: ${entry.id}/${id}`);
+    }
+    return group;
+  }));
+  return { ...manifest, groups };
+}
 
 export const colors: Record<string, string> = {
   "no-memory": "#64748b",

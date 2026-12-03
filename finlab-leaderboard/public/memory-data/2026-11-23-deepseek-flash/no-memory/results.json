@@ -1,0 +1,766 @@
+{
+  "id": "no-memory",
+  "label": "无记忆",
+  "runs": [
+    {
+      "task": "t01",
+      "runId": "deepseek-workv2-t01-freq-no-memory",
+      "audit": "passed",
+      "return": -0.02464180858999976,
+      "drawdown": -0.19572726259609774,
+      "sharpe": -0.03184442048149343,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.2219996774254125,
+      "equity": 975358.1914100002,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.045716183539999955,
+          "drawdown": -0.045716183539999955,
+          "reads": 0,
+          "writes": 0,
+          "calls": 65,
+          "seconds": 1009.41
+        },
+        {
+          "segment": 2,
+          "return": -0.09275418353999998,
+          "drawdown": -0.10277779382959784,
+          "reads": 0,
+          "writes": 0,
+          "calls": 36,
+          "seconds": 446.259
+        },
+        {
+          "segment": 3,
+          "return": 0.10204801646000017,
+          "drawdown": -0.10277779382959773,
+          "reads": 0,
+          "writes": 0,
+          "calls": 29,
+          "seconds": 426.449
+        },
+        {
+          "segment": 4,
+          "return": -0.014735983539999942,
+          "drawdown": -0.13210082472333262,
+          "reads": 0,
+          "writes": 0,
+          "calls": 28,
+          "seconds": 535.513
+        },
+        {
+          "segment": 5,
+          "return": 0.01332461646000005,
+          "drawdown": -0.13210082472333273,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 547.576
+        },
+        {
+          "segment": 6,
+          "return": -0.0271798085899998,
+          "drawdown": -0.1492940316252871,
+          "reads": 0,
+          "writes": 0,
+          "calls": 27,
+          "seconds": 512.495
+        },
+        {
+          "segment": 7,
+          "return": -0.02464180858999976,
+          "drawdown": -0.19572726259609774,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 521.023
+        }
+      ]
+    },
+    {
+      "task": "t02",
+      "runId": "deepseek-workv2-t02-freq-no-memory",
+      "audit": "passed",
+      "return": 0.03725918501999992,
+      "drawdown": -0.08700685349778603,
+      "sharpe": 0.2804326565452033,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.1600986838154128,
+      "equity": 1037259.1850199999,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.004926022679999975,
+          "drawdown": -0.05410228277585738,
+          "reads": 0,
+          "writes": 0,
+          "calls": 53,
+          "seconds": 766.963
+        },
+        {
+          "segment": 2,
+          "return": 0.023693977320000004,
+          "drawdown": -0.07949299594361392,
+          "reads": 0,
+          "writes": 0,
+          "calls": 31,
+          "seconds": 514.849
+        },
+        {
+          "segment": 3,
+          "return": 0.09816640233999996,
+          "drawdown": -0.08262722966320013,
+          "reads": 0,
+          "writes": 0,
+          "calls": 38,
+          "seconds": 660.66
+        },
+        {
+          "segment": 4,
+          "return": 0.04028107270000003,
+          "drawdown": -0.0843469949193475,
+          "reads": 0,
+          "writes": 0,
+          "calls": 24,
+          "seconds": 549.448
+        },
+        {
+          "segment": 5,
+          "return": 0.0511590727000002,
+          "drawdown": -0.0843469949193475,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 658.253
+        },
+        {
+          "segment": 6,
+          "return": 0.03725918501999992,
+          "drawdown": -0.08700685349778603,
+          "reads": 0,
+          "writes": 0,
+          "calls": 29,
+          "seconds": 460.761
+        },
+        {
+          "segment": 7,
+          "return": 0.03725918501999992,
+          "drawdown": -0.08700685349778603,
+          "reads": 0,
+          "writes": 0,
+          "calls": 36,
+          "seconds": 599.274
+        }
+      ]
+    },
+    {
+      "task": "t03",
+      "runId": "deepseek-workv2-t03-freq-no-memory",
+      "audit": "passed",
+      "return": 0.007126621050000503,
+      "drawdown": -0.07605309464696819,
+      "sharpe": 0.09141195907307868,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.19023124778541223,
+      "equity": 1007126.6210500004,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.010131694000000024,
+          "drawdown": -0.010131694000000024,
+          "reads": 0,
+          "writes": 0,
+          "calls": 35,
+          "seconds": 568.828
+        },
+        {
+          "segment": 2,
+          "return": 0.029516602700000005,
+          "drawdown": -0.07605309464696819,
+          "reads": 0,
+          "writes": 0,
+          "calls": 20,
+          "seconds": 323.592
+        },
+        {
+          "segment": 3,
+          "return": 0.046925388750000074,
+          "drawdown": -0.07605309464696819,
+          "reads": 0,
+          "writes": 0,
+          "calls": 35,
+          "seconds": 623.009
+        },
+        {
+          "segment": 4,
+          "return": 0.046925388750000074,
+          "drawdown": -0.07605309464696819,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 617.185
+        },
+        {
+          "segment": 5,
+          "return": 0.035126831700000194,
+          "drawdown": -0.07605309464696819,
+          "reads": 0,
+          "writes": 0,
+          "calls": 35,
+          "seconds": 537.846
+        },
+        {
+          "segment": 6,
+          "return": 0.02335438489999997,
+          "drawdown": -0.07605309464696819,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 541.628
+        },
+        {
+          "segment": 7,
+          "return": 0.007126621050000503,
+          "drawdown": -0.07605309464696819,
+          "reads": 0,
+          "writes": 0,
+          "calls": 22,
+          "seconds": 367.055
+        }
+      ]
+    },
+    {
+      "task": "t04",
+      "runId": "deepseek-workv2-t04-freq-no-memory",
+      "audit": "passed",
+      "return": 0.022506693470000005,
+      "drawdown": -0.024847673008127957,
+      "sharpe": 0.5772626772235052,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.17485117536541273,
+      "equity": 1022506.69347,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 41,
+          "seconds": 647.65
+        },
+        {
+          "segment": 2,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 22,
+          "seconds": 289.091
+        },
+        {
+          "segment": 3,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 495.452
+        },
+        {
+          "segment": 4,
+          "return": 0.007949768669999857,
+          "drawdown": -0.02484767300812807,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 431.753
+        },
+        {
+          "segment": 5,
+          "return": 0.007949768669999857,
+          "drawdown": -0.02484767300812807,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 619.258
+        },
+        {
+          "segment": 6,
+          "return": 0.022506693470000005,
+          "drawdown": -0.02484767300812807,
+          "reads": 0,
+          "writes": 0,
+          "calls": 27,
+          "seconds": 634.231
+        },
+        {
+          "segment": 7,
+          "return": 0.022506693470000005,
+          "drawdown": -0.024847673008127957,
+          "reads": 0,
+          "writes": 0,
+          "calls": 29,
+          "seconds": 739.458
+        }
+      ]
+    },
+    {
+      "task": "t05",
+      "runId": "deepseek-workv2-t05-freq-no-memory",
+      "audit": "passed",
+      "return": 0.05081143974000013,
+      "drawdown": -0.20647284530733456,
+      "sharpe": 0.2528732732426433,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.1465464290954126,
+      "equity": 1050811.43974,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.057287395329999935,
+          "drawdown": -0.16612354307160948,
+          "reads": 0,
+          "writes": 0,
+          "calls": 40,
+          "seconds": 461.321
+        },
+        {
+          "segment": 2,
+          "return": -0.027266442559999993,
+          "drawdown": -0.16612354307160948,
+          "reads": 0,
+          "writes": 0,
+          "calls": 30,
+          "seconds": 410.795
+        },
+        {
+          "segment": 3,
+          "return": 0.23440625432000006,
+          "drawdown": -0.16612354307160948,
+          "reads": 0,
+          "writes": 0,
+          "calls": 29,
+          "seconds": 368.742
+        },
+        {
+          "segment": 4,
+          "return": 0.15153335535,
+          "drawdown": -0.16612354307160948,
+          "reads": 0,
+          "writes": 0,
+          "calls": 30,
+          "seconds": 512.901
+        },
+        {
+          "segment": 5,
+          "return": 0.2248927301799999,
+          "drawdown": -0.16612354307160948,
+          "reads": 0,
+          "writes": 0,
+          "calls": 36,
+          "seconds": 596.188
+        },
+        {
+          "segment": 6,
+          "return": 0.06563970034,
+          "drawdown": -0.18134142845119705,
+          "reads": 0,
+          "writes": 0,
+          "calls": 31,
+          "seconds": 453.451
+        },
+        {
+          "segment": 7,
+          "return": 0.05081143974000013,
+          "drawdown": -0.20647284530733456,
+          "reads": 0,
+          "writes": 0,
+          "calls": 59,
+          "seconds": 795.971
+        }
+      ]
+    },
+    {
+      "task": "t06",
+      "runId": "deepseek-workv2-t06-freq-no-memory",
+      "audit": "passed",
+      "return": -0.03812795180999995,
+      "drawdown": -0.042591192750000006,
+      "sharpe": -0.8982359926419727,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.23548582064541268,
+      "equity": 961872.04819,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.02131034142999999,
+          "drawdown": -0.02131034142999999,
+          "reads": 0,
+          "writes": 0,
+          "calls": 51,
+          "seconds": 666.309
+        },
+        {
+          "segment": 2,
+          "return": -0.02448322490999999,
+          "drawdown": -0.02448322490999999,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 302.927
+        },
+        {
+          "segment": 3,
+          "return": -0.01938358808000007,
+          "drawdown": -0.02448322490999999,
+          "reads": 0,
+          "writes": 0,
+          "calls": 33,
+          "seconds": 555.767
+        },
+        {
+          "segment": 4,
+          "return": -0.011909186020000018,
+          "drawdown": -0.02448322490999999,
+          "reads": 0,
+          "writes": 0,
+          "calls": 36,
+          "seconds": 462.497
+        },
+        {
+          "segment": 5,
+          "return": -0.028482944219999973,
+          "drawdown": -0.030864375340000083,
+          "reads": 0,
+          "writes": 0,
+          "calls": 23,
+          "seconds": 352.766
+        },
+        {
+          "segment": 6,
+          "return": -0.024138629189999983,
+          "drawdown": -0.042591192750000006,
+          "reads": 0,
+          "writes": 0,
+          "calls": 31,
+          "seconds": 547.601
+        },
+        {
+          "segment": 7,
+          "return": -0.03812795180999995,
+          "drawdown": -0.042591192750000006,
+          "reads": 0,
+          "writes": 0,
+          "calls": 42,
+          "seconds": 380.786
+        }
+      ]
+    },
+    {
+      "task": "t07",
+      "runId": "deepseek-workv2-t07-freq-no-memory",
+      "audit": "passed",
+      "return": -0.06347236179999993,
+      "drawdown": -0.08575589363495895,
+      "sharpe": -0.8646564586817476,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.26083023063541266,
+      "equity": 936527.6382,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.004589800549999912,
+          "drawdown": -0.009010831240000128,
+          "reads": 0,
+          "writes": 0,
+          "calls": 54,
+          "seconds": 705.092
+        },
+        {
+          "segment": 2,
+          "return": -0.04121446395999995,
+          "drawdown": -0.04236384407931959,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 501.822
+        },
+        {
+          "segment": 3,
+          "return": 0.007339406119999836,
+          "drawdown": -0.04236384407931959,
+          "reads": 0,
+          "writes": 0,
+          "calls": 31,
+          "seconds": 482.1
+        },
+        {
+          "segment": 4,
+          "return": -0.009133272600000075,
+          "drawdown": -0.04236384407931959,
+          "reads": 0,
+          "writes": 0,
+          "calls": 28,
+          "seconds": 471.231
+        },
+        {
+          "segment": 5,
+          "return": -0.04761938322999992,
+          "drawdown": -0.07028011733666384,
+          "reads": 0,
+          "writes": 0,
+          "calls": 30,
+          "seconds": 596.838
+        },
+        {
+          "segment": 6,
+          "return": -0.05751317079999996,
+          "drawdown": -0.07993849430980404,
+          "reads": 0,
+          "writes": 0,
+          "calls": 39,
+          "seconds": 657.86
+        },
+        {
+          "segment": 7,
+          "return": -0.06347236179999993,
+          "drawdown": -0.08575589363495895,
+          "reads": 0,
+          "writes": 0,
+          "calls": 27,
+          "seconds": 512.607
+        }
+      ]
+    },
+    {
+      "task": "t08",
+      "runId": "deepseek-workv2-t08-freq-no-memory",
+      "audit": "passed",
+      "return": -0.01328994127999994,
+      "drawdown": -0.1598378378665285,
+      "sharpe": -0.015922565263549193,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.21064781011541267,
+      "equity": 986710.0587200001,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.037907678120000066,
+          "drawdown": -0.1024012805012472,
+          "reads": 0,
+          "writes": 0,
+          "calls": 50,
+          "seconds": 763.98
+        },
+        {
+          "segment": 2,
+          "return": -0.01119324312000003,
+          "drawdown": -0.1024012805012472,
+          "reads": 0,
+          "writes": 0,
+          "calls": 27,
+          "seconds": 493.054
+        },
+        {
+          "segment": 3,
+          "return": 0.1364137377400001,
+          "drawdown": -0.1024012805012472,
+          "reads": 0,
+          "writes": 0,
+          "calls": 23,
+          "seconds": 349.53
+        },
+        {
+          "segment": 4,
+          "return": 0.030458784709999964,
+          "drawdown": -0.10749773398681217,
+          "reads": 0,
+          "writes": 0,
+          "calls": 33,
+          "seconds": 526.413
+        },
+        {
+          "segment": 5,
+          "return": 0.0316576688700001,
+          "drawdown": -0.11322849864435258,
+          "reads": 0,
+          "writes": 0,
+          "calls": 38,
+          "seconds": 547.825
+        },
+        {
+          "segment": 6,
+          "return": -0.006459149060000113,
+          "drawdown": -0.15107601907475465,
+          "reads": 0,
+          "writes": 0,
+          "calls": 41,
+          "seconds": 619.274
+        },
+        {
+          "segment": 7,
+          "return": -0.01328994127999994,
+          "drawdown": -0.1598378378665285,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 614.302
+        }
+      ]
+    },
+    {
+      "task": "q08",
+      "runId": "deepseek-workv2-q08-freq-no-memory",
+      "audit": "passed",
+      "return": 0.48631819705000057,
+      "drawdown": -0.20668296743174008,
+      "sharpe": 0.9536530328073041,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": 0.28896032821458784,
+      "equity": 1486318.1970500005,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 44,
+          "seconds": 560.817
+        },
+        {
+          "segment": 2,
+          "return": 0.58343325699,
+          "drawdown": -0.07255994260800547,
+          "reads": 0,
+          "writes": 0,
+          "calls": 28,
+          "seconds": 405.387
+        },
+        {
+          "segment": 3,
+          "return": 0.4892113329200003,
+          "drawdown": -0.09059143796719604,
+          "reads": 0,
+          "writes": 0,
+          "calls": 29,
+          "seconds": 384.846
+        },
+        {
+          "segment": 4,
+          "return": 0.6773730864600003,
+          "drawdown": -0.11898719346557274,
+          "reads": 0,
+          "writes": 0,
+          "calls": 19,
+          "seconds": 345.048
+        },
+        {
+          "segment": 5,
+          "return": 0.5918450803000002,
+          "drawdown": -0.11898719346557263,
+          "reads": 0,
+          "writes": 0,
+          "calls": 28,
+          "seconds": 403.336
+        },
+        {
+          "segment": 6,
+          "return": 0.5537891986200003,
+          "drawdown": -0.1744250557959678,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 463.516
+        },
+        {
+          "segment": 7,
+          "return": 0.48631819705000057,
+          "drawdown": -0.20668296743174008,
+          "reads": 0,
+          "writes": 0,
+          "calls": 25,
+          "seconds": 472.472
+        }
+      ]
+    },
+    {
+      "task": "q09",
+      "runId": "deepseek-workv2-q09-freq-no-memory",
+      "audit": "passed",
+      "return": -0.11369109558000012,
+      "drawdown": -0.1332546113100772,
+      "sharpe": -0.8750562676773616,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.31104896441541285,
+      "equity": 886308.9044199999,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.026788527250000027,
+          "drawdown": -0.049321565039571635,
+          "reads": 0,
+          "writes": 0,
+          "calls": 42,
+          "seconds": 511.36
+        },
+        {
+          "segment": 2,
+          "return": -0.1072837832300001,
+          "drawdown": -0.1315495091690957,
+          "reads": 0,
+          "writes": 0,
+          "calls": 33,
+          "seconds": 518.892
+        },
+        {
+          "segment": 3,
+          "return": -0.1072837832300001,
+          "drawdown": -0.1315495091690957,
+          "reads": 0,
+          "writes": 0,
+          "calls": 33,
+          "seconds": 571.785
+        },
+        {
+          "segment": 4,
+          "return": -0.1072837832300001,
+          "drawdown": -0.1315495091690957,
+          "reads": 0,
+          "writes": 0,
+          "calls": 36,
+          "seconds": 632.744
+        },
+        {
+          "segment": 5,
+          "return": -0.10340928627000001,
+          "drawdown": -0.1315495091690957,
+          "reads": 0,
+          "writes": 0,
+          "calls": 24,
+          "seconds": 395.633
+        },
+        {
+          "segment": 6,
+          "return": -0.10034400002999999,
+          "drawdown": -0.1315495091690957,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 317.743
+        },
+        {
+          "segment": 7,
+          "return": -0.11369109558000012,
+          "drawdown": -0.1332546113100772,
+          "reads": 0,
+          "writes": 0,
+          "calls": 23,
+          "seconds": 363.594
+        }
+      ]
+    }
+  ]
+}
