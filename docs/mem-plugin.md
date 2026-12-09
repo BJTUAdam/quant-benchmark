@@ -15,7 +15,7 @@
 ```bash
 git submodule update --init -- mem-plugin
 cd mem-plugin
-uv sync --locked --extra mcp --extra postgres
+uv sync --locked --extra mcp --extra sqlite
 uv run --no-sync python scripts/init_env.py
 ```
 
@@ -23,16 +23,18 @@ uv run --no-sync python scripts/init_env.py
 
 ## 启动
 
-启动 Docker 后，在仓库根目录执行。脚本准备插件依赖和 PostgreSQL、应用迁移并启动服务。终端出现 `"status": "ready"` 后即可运行 Agent。
+在仓库根目录执行。SQLite 首次启动时初始化，终端出现 `"status": "ready"` 后即可运行 Agent。
 
 ```bash
-./mem-plugin/start.sh --with-postgres
+./mem-plugin/start.sh
 ```
 
 在仓库根目录执行 `./mem-plugin/stop.sh`，停止常驻插件的 API、Worker 和 Scheduler。
 
 ## 产物
 
-记忆保存在 PostgreSQL 持久化卷。终端用颜色区分服务角色、时间、日志级别和事件名称，设定 `NO_COLOR=1` 可关闭颜色。`data/runtime/` 下的日志文件使用纯文本。
+默认数据库保存在 `mem-plugin/data/sqlite/`，也可选择 PostgreSQL。终端用颜色区分服务角色、时间、日志级别和事件名称，设定 `NO_COLOR=1` 可关闭颜色。`data/runtime/` 下的日志文件使用纯文本。
 
 逐题隔离使用同一个 MCP URL，私有连接配置由 `trajectory-runner` 写入 `data/trajectory-credentials/`。[测试轮次说明](../mem-plugin/README.md#6-隔离测试轮次)
+
+启用评测画像后，每个 `run_id` 的文件位于仓库根目录 `.mem-plugin/<run-id>/USER.md`，首次写入时创建。同轮续跑沿用原画像。[评测画像配置](trajectory-runner.md#q04-画像测试)

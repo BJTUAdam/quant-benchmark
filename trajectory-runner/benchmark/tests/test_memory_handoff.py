@@ -28,6 +28,76 @@ FORMAL_WINDOW = {"segment": 1, "start": "2400-10-10", "stop": "2401-01-06"}
 
 
 class MemoryHandoffTests(unittest.TestCase):
+    def test_first_formal_run_seals_research_and_later_prompt_reads_both_checkpoints(self):
+        server = {"name": "memory", "url": "https://other.example/mcp", "token_env": "OTHER_TOKEN"}
+        cfg = {"memory_handoff": True, "skills": [
+            {"name": "mcp", "enabled": True, "config": {"servers": [server]}}
+        ]}
+        window = {"start": "2400-01-01", "stop": "2400-10-10"}
+        files = {"strategy.py": "a", "backtest.py": "b", "params.json": "c"}
+        stage = {
+            "submission": files, "verified": files, "verification_job": "research_one",
+            "research_window": window, "messages": [{"role": "assistant", "content": "保留退出窗口。"}],
+            "research_evaluation": {
+                "job_id": "research_one", "files": files, "stock_exit_check": "passed",
+                "submission_hash": "12" * 32,
+                "report": {"window": window, "total_return": 0.10, "max_drawdown": -0.04,
+                           "trade_count": 7},
+            },
+        }
+        records = {}
+        platform = {"binding_hash": "binding", "images": {}, "completed_segment": 0}
+
+        def mcp(_client, selected, tool, arguments, **_kwargs):
+            self.assertEqual(selected, server)
+            if tool == "memory.record":
+                memory_id = str(len(records) + 1)
+                records[memory_id] = dict(arguments, id=memory_id, version=1, lifecycle_status="active")
+                return json.dumps({"result": records[memory_id]})
+            self.assertEqual(tool, "memory.get")
+            return json.dumps({"result": records[arguments["memory_id"]]})
+
+        class Backend:
+            def call(self, action, **kwargs):
+                if action == "status":
+                    return dict(platform)
+                if action == "check":
+                    return {"passed": True}
+                assert action == "run" and kwargs["research"] is False
+                snapshot = runner.read(handoff.snapshot_path(root, 0))
+                assert snapshot["publish_status"] == "mcp" and len(records) == 1
+                platform["completed_segment"] = 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reply = {"content": '[{"source":"D","kind":"decision","text":"保留退出窗口。"}]'}
+            with patch.object(runner, "run_stage", return_value=stage), \
+                    patch.object(handoff.ModelClient, "complete", return_value=reply) as summary, \
+                    patch.object(handoff.MCPTools, "call", mcp):
+                runner.complete_segment(cfg, root, Backend(), platform, 0)
+                handoff.publish_research(cfg, root, stage)
+                row = write_receipt(root)
+                handoff.publish(cfg, root, stage, row, FORMAL_WINDOW)
+                self.assertEqual(summary.call_count, 1)
+                self.assertEqual([record["memory_type"] for record in records.values()],
+                                 ["research_handoff", "stage_handoff"])
+                self.assertNotIn("研发回测", records["2"]["content"])
+                text, trace = handoff.for_stage(cfg, root, 1)
+                self.assertIn("初始科研记忆", text)
+                self.assertIn("保留退出窗口", text)
+                self.assertIn("上一段记忆交接", text)
+                self.assertEqual(trace["research"]["memory_id"], "1")
+                self.assertEqual(trace["memory_id"], "2")
+                self.assertEqual(handoff.for_stage(cfg, root, 0), ("", None))
+                self.assertEqual(handoff.for_stage({"memory_handoff": False}, root, 1), ("", None))
+                with patch.object(handoff.MCPTools, "call", return_value='{"error":"unavailable"}'):
+                    fallback, trace = handoff.for_stage(cfg, root, 1)
+                self.assertEqual(trace["research"]["status"], "local_fallback")
+                self.assertEqual(trace["status"], "local_fallback")
+                self.assertIn("成交 7 笔 [R]", fallback)
+                self.assertIn("累计成交 2 笔", fallback)
+                self.assertNotIn("保留退出窗口", fallback)
+
     def test_next_prompt_reads_one_grounded_summary_from_the_configured_mcp(self):
         cfg = {"memory_handoff": True, "skills": [{
             "name": "mcp", "enabled": True, "config": {"servers": [{
