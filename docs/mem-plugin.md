@@ -2,6 +2,10 @@
 
 为待测 Agent 提供可写入和检索的持久化记忆，通过 MCP Streamable HTTP 接入。目录是独立 Git 子模块。
 
+默认 `MEM_PLUGIN_MEMORY_ARCHITECTURE=session`。L0 保存会话卡片，L1 在不同会话间查找同名实体，L2 依据原话、审核与手写画像提供长期偏好。旧版可配置 `legacy`。[三层会话记忆与升级](../mem-plugin/docs/session-memory.md)
+
+FinLab 在 MCP 工具支持时自动传入 `<run_id>:stage:<index>` 和工具调用 ID。科研和第一段正式回执如果来自同一会话，就共享会话 ID。实际隔离仍依靠每轮凭证。插件不直接读取轨迹文件。普通 Agent 写入的笔记只可提出待审的画像候选。可信宿主导入用户原话后可自动形成有证据的偏好。
+
 ## 文件结构
 
 - `src/mem_plugin/` 包含记忆服务、MCP 接口和后台任务。
@@ -23,7 +27,7 @@ uv run --no-sync python scripts/init_env.py
 
 ## 启动
 
-在仓库根目录执行。SQLite 首次启动时初始化，终端出现 `"status": "ready"` 后即可运行 Agent。
+在仓库根目录执行。旧库先备份。SQLite 启动时自动升级到 v4，已有 PostgreSQL 需先在插件目录运行 `uv run --no-sync alembic upgrade head` 升到 `0013`，终端出现 `"status": "ready"` 后即可运行 Agent。
 
 ```bash
 ./mem-plugin/start.sh

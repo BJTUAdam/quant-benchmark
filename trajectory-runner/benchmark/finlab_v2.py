@@ -428,7 +428,9 @@ def run_stage(cfg, root, index):
                     elif skills.handles(call["name"]):
                         timeout = 30 if exploring else min(
                             30, cfg["stage_hard_seconds"] - (time.time() - stage["started"]))
-                        content = skills.execute(call["name"], call["arguments"], timeout=timeout)
+                        arguments = memory_handoff.stage_arguments(
+                            model_tools, call, cfg.get("run_id"), index)
+                        content = skills.execute(call["name"], arguments, timeout=timeout)
                     else:
                         content = tools.execute(call["name"], call["arguments"])
                     if exploring:

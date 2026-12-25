@@ -17,7 +17,7 @@ MAX_CHARACTERS = 500
 MAX_ITEM_CHARACTERS = 80
 SOURCE_LIMIT = 5
 RECORD_TOOL = "mcp_memory__memory_record"
-SOURCE_FIELDS = frozenset(("segment", "stage", "strategy_version", "strategy_hash",
+SOURCE_FIELDS = frozenset(("session_id", "turn_id", "segment", "stage", "strategy_version", "strategy_hash",
                            "submission_hash", "research_window", "window", "file", "report", "evidence"))
 SOURCE_NOTICE = "[M] 类和 [D] 来自 Agent，关键结论需复核。"
 ITEM_LABELS = {"condition": "适用条件", "recheck": "待复验", "decision": "取舍"}
@@ -43,6 +43,22 @@ SYSTEM_PROMPT = (
     f"和 text（中文短句，最多 {MAX_ITEM_CHARACTERS} 字）。"
     '示例 [{"source":"M1","kind":"recheck","text":"复验跌停时待减仓量是否保留。"}]'
 )
+
+
+def stage_arguments(schemas, call, run_id, index):
+    """Attach provenance only when the discovered record tool accepts both fields."""
+    args = call["arguments"]
+    if call["name"] != RECORD_TOOL or not run_id or not call.get("id"):
+        return args
+    schema = next((tool for tool in schemas if tool["name"] == RECORD_TOOL), {})
+    properties = schema.get("parameters", {}).get("properties", {})
+    if not {"session_id", "turn_id"} <= properties.keys():
+        return args
+    bound = {**args, "session_id": f"{run_id}:stage:{index}", "turn_id": call["id"]}
+    if isinstance(bound.get("source_ref"), dict):
+        bound["source_ref"] = {key: value for key, value in bound["source_ref"].items()
+                               if key not in {"session_id", "turn_id"}}
+    return bound
 
 
 def server_for(cfg):
@@ -198,6 +214,14 @@ def draft(cfg, root, stage, row, source_ref, formal_window):
     )
 
 
+def receipt_source(cfg, stage, source_ref):
+    # Research and the first formal receipt can belong to the same Agent conversation.
+    if not cfg.get("run_id") or "index" not in stage:
+        return source_ref
+    return {**source_ref, "session_id": f"{cfg['run_id']}:stage:{stage['index']}",
+            "turn_id": f"receipt:{source_ref['segment']}:{source_ref['submission_hash']}"}
+
+
 def draft_snapshot(cfg, root, stage, segment, source_ref, lines, included, check_files, *,
                    extract_guidance=True):
     fallback = "\n".join([*lines, check_files])
@@ -224,6 +248,7 @@ def draft_snapshot(cfg, root, stage, segment, source_ref, lines, included, check
             continue
         lines.append(line)
         included[key] = {k: v for k, v in sources[key].items() if k != "text"}
+    source_ref = receipt_source(cfg, stage, source_ref)
     return {"source_ref": source_ref, "content": "\n".join(lines) if items else fallback,
             "sources": included, "summary_method": method, "usage": usage,
             "fallback_content": fallback, "fallback_sources": fallback_sources}
@@ -261,7 +286,9 @@ def publish(cfg, root, stage, row, formal_window):
     path = snapshot_path(root, segment)
     if path.exists():
         snapshot = read(path)
-        if snapshot["source_ref"] != source_ref:
+        expected = (receipt_source(cfg, stage, source_ref)
+                    if "session_id" in snapshot["source_ref"] else source_ref)
+        if snapshot["source_ref"] != expected:
             raise RuntimeError("记忆交接摘要与平台回执不一致")
     else:
         snapshot = draft(cfg, root, stage, row, source_ref, formal_window)

@@ -30,13 +30,13 @@ FORMAL_WINDOW = {"segment": 1, "start": "2400-10-10", "stop": "2401-01-06"}
 class MemoryHandoffTests(unittest.TestCase):
     def test_first_formal_run_seals_research_and_later_prompt_reads_both_checkpoints(self):
         server = {"name": "memory", "url": "https://other.example/mcp", "token_env": "OTHER_TOKEN"}
-        cfg = {"memory_handoff": True, "skills": [
+        cfg = {"run_id":"toy","memory_handoff": True, "skills": [
             {"name": "mcp", "enabled": True, "config": {"servers": [server]}}
         ]}
         window = {"start": "2400-01-01", "stop": "2400-10-10"}
         files = {"strategy.py": "a", "backtest.py": "b", "params.json": "c"}
         stage = {
-            "submission": files, "verified": files, "verification_job": "research_one",
+            "index":0, "submission": files, "verified": files, "verification_job": "research_one",
             "research_window": window, "messages": [{"role": "assistant", "content": "保留退出窗口。"}],
             "research_evaluation": {
                 "job_id": "research_one", "files": files, "stock_exit_check": "passed",
@@ -81,6 +81,9 @@ class MemoryHandoffTests(unittest.TestCase):
                 self.assertEqual(summary.call_count, 1)
                 self.assertEqual([record["memory_type"] for record in records.values()],
                                  ["research_handoff", "stage_handoff"])
+                self.assertEqual({record["source_ref"]["session_id"] for record in records.values()},
+                                 {"toy:stage:0"})
+                self.assertEqual(len({record["source_ref"]["turn_id"] for record in records.values()}), 2)
                 self.assertNotIn("研发回测", records["2"]["content"])
                 text, trace = handoff.for_stage(cfg, root, 1)
                 self.assertIn("初始科研记忆", text)
@@ -207,3 +210,20 @@ class MemoryHandoffTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "正式成交明细与平台回执不一致"):
                     handoff.draft({}, root, {"messages": []}, row, {}, FORMAL_WINDOW)
                 summary.assert_not_called()
+
+
+class SessionBindingTests(unittest.TestCase):
+    def test_only_session_aware_record_tool_receives_host_owned_ids(self):
+        tool = handoff.RECORD_TOOL
+        call = {"name": tool, "id": "call-3", "arguments": {
+            "content": "保存草稿", "session_id": "other", "source_ref": {
+                "segment": 1, "turn_id": "invented"}}}
+        schema = {"name": tool, "parameters": {"properties": {"session_id": {}, "turn_id": {}}}}
+        args = handoff.stage_arguments([schema], call, "toy", 2)
+        self.assertEqual(args["session_id"], "toy:stage:2")
+        self.assertEqual(args["turn_id"], "call-3")
+        self.assertEqual(args["source_ref"], {"segment": 1})
+        self.assertEqual(call["arguments"]["session_id"], "other")
+        self.assertIs(handoff.stage_arguments([], call, "toy", 2), call["arguments"])
+        self.assertIs(handoff.stage_arguments([schema], {**call, "name": "another"}, "toy", 2),
+                      call["arguments"])
