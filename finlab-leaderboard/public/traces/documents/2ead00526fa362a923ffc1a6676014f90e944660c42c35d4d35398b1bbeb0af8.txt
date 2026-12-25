@@ -1,0 +1,176 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期（首版）— 可见窗口 [2398-01-04, 2398-08-10)
+- 交付可运行首版：strategy.py / backtest.py / params.json / RESEARCH.md / CHANGELOG.md。回测入口 finlab.sdk.launch("strategy.py","params.json")；run_backtest 通过（仅确认可执行）。
+- 数据证据：query_data 拉取 stk_mins 1min 共 34,945 根 bar / 145 交易日（000001.SZ），均在 meta.disclosure_range=[2398-01-04,2398-08-10) 内。一次 start=2398-01-01 触发 TIME_RANGE_EXCEEDED（越界，已登记），收窄窗口后成功；零量分钟(14:58/14:59)、15:00 收盘竞价、节假日缺口(如 04-30~05-04)另行记录。
+- 核心逻辑：合格分钟(vol>0 且 <=14:57) 突破 + 放量 + 当日跳空>=0.5% 且 close>昨收 -> 挂买入限价单(GTC)。等待期按合格分钟计龄（午休/缺报不消耗）。到期 expire_qual_minutes 仍有余量 -> ctx.cancel，已成交部分保留（部分成交不回滚）；收盘前(s>=14:56)强制到期撤单避免越入竞价。持仓 T+1，次一交易日 exit_after 后挂卖单，按 NextOpen 下一根开盘成交。
+- 对照（同区间/同资金/同成本/T+1/同风险上限）：CANCEL 优于 WAIT —— 净收益 +7.99% vs +5.94%，年化 Sharpe 2.59 vs 1.86，最大回撤 -1.95% vs -2.42%；早/后两半样本、成交参与率 PART 0.05~0.35 全部成立。故选 entry_policy=cancel, expire_qual_minutes=2（1~3 结果相近，取稳健中值）。
+- 核对记录：见 RESEARCH.md 第 7 节，追踪 2398-03-16 一笔等待订单（信号形成->等待起点->部分成交->剩余量->撤销请求->最终状态）。
+- 状态兼容：schema=1；memory 顶层 dict，仅 JSON 原生类型（buf<=240、recon<=60，entry/pos/cancel_inflight 可空 dict）。initialize 用 setdefault 迁移，不抹历史。跨段延续现金/持仓/未完成订单/memory；重启后由 open_orders+positions 收养孤儿持仓；等待中订单的 signal_time/id/remaining/age 从 memory 继承，撤销以 open_orders 回执确认后再生成新意图。仅改 expire/policy 不动 memory 结构，天然兼容。
+- 假设说明（任务未明确处，自主选定）：(1) 单笔活动净订单、每信号仓位约 equity 的 40%（风险上限由单一标的+现金自然约束）；(2) 退出锚定 D+1 收盘前挂市价单，不使用 15:00 竞价成交；(3) 等待期以合格分钟计数而非墙钟。
+- 正式段 1~7：runtime_status=not_connected，尚未运行；进入各段后按已披露证据决定沿用/调参，并逐段补记净收益、Sharpe、回撤、执行障碍及正式订单ID与第7节核对记录的关联。
+
+## 正式段1后（v3 改版）— 可见窗口 [2398-01-04, 2398-10-25)
+- 段1反馈（`reports/segment_1/`，`synthetic=false`）：净收益 −2.925%、日收益年化 Sharpe −1.854、
+  最大回撤 −4.762%、final_equity ¥970,745.56。据此判定为**改逻辑**而非单纯调参。
+- 归因（只用已披露证据：orders.csv / trades.csv / 新查询的段1分钟线 3 页 offset 0/5000/10000）：
+  (1) v1 以 `portfolio.open_orders` 当根可见性作为成交与互斥依据，订单未即时可见即被误判"已成交"，
+      持仓又被 `positions` 清零判为"已平仓"，导致同一信号重复提交（08-18 两笔 32,000 股；
+      10-18 订单 99a41d2b 34,300 + e82a5971 34,100 = 68,400 股，敞口≈权益 80%）；
+      09-15 订单 8b5178c6 挂 5h28m 后 ENGINE_ORDER_REJECTED。
+  (2) 到期撤销完全未生效：99a41d2b 等待 16 个合格分钟后于 09:47 成交（成交 ID 74dd81959056410ba3fe38f362a6ccb0），
+      D+1 由订单 9662f410 卖出（成交 e1f5b17b0cfe4e289e05cf039290bbfc @¥11.28），实现约 −2.4%。
+  (3) `already_selling` 依赖同一视图而失效，14:31/14:32/14:33 反复挂卖单，共 11 笔 ENGINE_ORDER_REJECTED。
+  (4) 段1区间 12.4→10.6 阴跌，"跨日缓冲的开盘跳空即突破"在该区间 9 个信号胜率 0%（前向 D+1 14:30 均值 −2.41%）。
+- 逻辑修改：成交改由 `on_trade` 累计、终止由 `on_order.status` 回执确认（`open_orders` 仅交叉校验）；
+  同一时刻仅一笔活动买入意图 + `submit_grace_bars=6` 冷却；撤单未确认按 `ack_bars=4` 重试、14:56 硬撤；
+  卖单单笔、未确认终止不重发；突破窗口改为仅当日合格分钟（开盘冷却）；
+  `open_gap_min_pct` 0.5→1.0；新增失效闸门（最近 3 笔已实现净收益均值<0 → 暂停入场 5 个交易日）；
+  `expire_qual_minutes` 2→3；`position_frac` 0.40→0.50。memory schema 1→2 在 initialize 迁移，
+  保留现金/持仓/未完成订单与 stats/recon，补齐 pos.cost/sold/proceeds、hist/pause_left/cooldown/exit。
+- 对照证据（同区间、同资金、同成本、同 T+1、同风险上限；`run_local_backtest` 事件重放）：
+  v3 CANCEL(K=3) 研发窗口 +8.71%/Sharpe 3.28/MDD −0.56%（6 笔，胜率 100%），段1窗口 −0.58%/−1.54/−0.84%（1 笔）；
+  WAIT 分别 +8.68% 与 −0.58%。旧配置（跨日窗口 + gap≥0.5）段1为 −3.14%，加闸门后 −0.84% → 闸门与门槛是减损主因。
+  K=1/2/3/5 → 8.64/8.64/8.71/8.68%（取 K=3）；27 组信号参数扫描中 gap≥1.0 的 9 组全部研发 ≥7.3% 且段1亏损 ≤0.9%。
+  退化视图重放（`open_orders` 恒空）与正常视图结果完全一致、同日并发买单恒 ≤1，证明重复下单路径被切断。
+- 工具失败与修复（按错误码）：`LOCAL_COMMAND_FAILED` 三次来自研究脚本自身的越界索引与
+  `unhashable type: list`、`must be real number, not NoneType`（已改为安全索引/None 安全格式化）；
+  一次"研究代码不能动态执行其他代码"（策略文件不可 importlib 重放），改为自行实现等价状态机复现；
+  一次 `run_local_backtest` 被判为策略评估（"run_research 只用于数据研究"），同上改为等价重放。
+  首版重放器输出失真（+17175%、每日 3 笔卖单）已废弃，重写为最小账本状态机后数值自洽。
+- 执行验证：修改 strategy.py / params.json 后 `run_backtest`（无参）通过（execution_verified=true）；
+  段1之后的正式段 2~7 尚未执行，其净收益/Sharpe/回撤与订单-成交关联记录待披露后回填。
+- 风险与保留意见：门槛提高使机会稀少（若段2转为强势上涨可能跑输）；闸门连亏后需 5 个交易日才再探测；
+  真实撮合的等待分钟数与部分成交比例仍不可预知（段1实测 bar 参与率 0.011~0.518 且无固定上限）。
+
+
+## 正式段2后（v3.1a）— 可见窗口 [2398-01-04, 2398-12-30)
+- 保留/调参决定：**保留核心信号、CANCEL 策略、K=3、gap=1.0%、frac=0.50 和失效闸门；仅修改卖出订单账本**。
+- 使用证据：
+  1. `reports/segment_2/metrics.json`（`formal_segment=2`、`synthetic=false`）：累计净收益
+     +2.528%、累计 MDD −4.819%、日收益年化 Sharpe 0.844、final_equity ¥1,025,279.8249；
+     相对段1末 ¥970,745.5559，段2单独净收益 +5.618%。
+  2. `reports/segment_2/orders.csv` / `trades.csv`：段2新增11笔订单，7笔买单中3笔全额成交、
+     4笔到期取消（63df0ef1、4c34db1f、ec412fcb、e92ab2a0），取消均 `filled=0`、目标余量全额作废，
+     先有 cancelled 回执再生成新意图。3笔完整持仓扣费净贡献分别
+     +39,905.26、+19,267.94、−4,638.93，合计 +54,534.27。
+  3. 新查询 `data/query_02_001/002/003.json`（offset 0/5000/10000，11,568行）和既有
+     `query_01_*`：确认 63df0ef1 信号 bar 2398-11-29 10:06、平台接收10:07、10:08起3根合格分钟
+     未成交、10:10 cancelled；另3笔撤单同态。
+- 对照：同一窗口用相同信号、成本、T+1、日末硬到期和严格开盘触价全成假设做本地事件重放：
+  WAIT +2.818%/Sharpe1.974/MDD−1.427%，CANCEL K=1/2/3/5/8 分别
+  +4.641/+6.211/+6.211/+6.424/+6.211%。K=5略高但增加陈旧委托暴露，结合研发窗口 K 敏感性取 K=3。
+- 逻辑修改：`on_order.quantity`/open order quantity 取历史最大值，退出订单只在累计 filled>=target
+  时标 done，补挂卖出前扣除原订单剩余量；修复段1/段2订单 **00350428** 在卖出33,900/38,200部分成交后
+  被误判完成并补挂4,300股遭 ENGINE_ORDER_REJECTED 的路径。
+- memory 兼容：保持 schema=2，不新增顶层键；现有 cash、position、open_orders、entry/exit/stats/
+  recon/hist 均延续。参数与 backtest.py 未改。
+- 工具错误与修复：首次大范围 v4 重构（新增 sell_cooldown、active order过滤、schema3迁移等）连续触发
+  `FINLAB_BACKTEST_FAILED`；通过 `run_local_backtest` 的无网络 stub smoke 定位可运行但平台验证仍失败，
+  遂回退到已知可运行的 v3 并只保留目标量/done两项最小修改。最终 strategy.py 改动后不带参数
+  `run_backtest` 返回 `execution_verified=true`。
+- 正式记录：段3~7未运行，净收益/Sharpe/回撤和新的订单核对待披露；当前策略已完成段2反馈归因并保留
+  可执行、可跨段延续的卖出账本。
+
+## 正式段3后（v3.2）— 可见窗口 [2398-01-04, 2399-03-17)
+- 决定类型：**保持等待期与撤销策略 + 新增一项入场失效闸门（改逻辑）**。
+  `entry_policy=cancel / expire_qual_minutes=3 / lookback_min=30 / vol_mult=2.0 /
+  open_gap_min_pct=1.0 / position_frac=0.50 / exit_after=14:30` 与 v3.1a 卖出账本全部保留；
+  新增 `max_fade_from_day_high_pct=2.0`（现价距当日已披露最高价回落超过 2% 时不再形成新意图）。
+- 使用证据：
+  1. `reports/segment_3/metrics.json`（`formal_segment=3, synthetic=false,
+     scope=cumulative_checkpoint_history`）：累计净收益 **+2.09715%**、累计 MDD **−4.81899%**、
+     累计日收益年化 Sharpe **0.57546**、final_equity **¥1,020,971.5375**；
+     相对段2末 ¥1,025,279.8249，段3单独净收益 **−0.4202%**。
+  2. `reports/segment_3/orders.csv + trades.csv`：段3只有 2 笔订单——
+     **7d18ad60** buy limit 15.21 qty 33,700，created 2399-01-30 13:33，等待合格分钟
+     13:34/13:35/13:36（open 15.18/15.17/15.19，均低于限价），13:36 部分成交
+     **5bd6bdde...** 22,200股@15.18，同刻 `ctx.cancel` 回执 `cancelled`、`duration=3m`、
+     剩余 **11,500股作废**；次一交易日 **f51e9b17** 市价卖 22,200，14:33 成交
+     **7e813aa5...** @15.01。逐笔净贡献 **−¥4,308.29**，与权益差 −¥4,308.2874 完全一致。
+     这是本题"部分成交 + 剩余量撤销"核心情形在正式段的**首次**出现（段1、段2机会数为0）。
+  3. 新查询 `data/query_03_001~004.json`（offset 0/5000/10000/15000 → 5000/5000/1809/0 行，
+     11,809 根 bar / 49 个交易日；`meta.disclosure_range=[2398-01-04, 2399-03-17)`），
+     以及既有 `query_00~02_*` 合并后的 69,890 根 / 290 交易日全可见集。
+  4. 全正式回执的撮合时滞统计：11 笔成交买单 created→filled = 3m×10、4m×1、16m×1；
+     5 笔到期撤销均 3m。唯一 16m（段1 99a41d2b）与唯一 4m（段1 63b20c1e）都实现亏损
+     → K 必须 ≥3 且不宜延长，**保持 K=3**；K=2 会在平台常规撮合时点前撤单。
+- 对照（同一行情范围/初始资金/成本/T+1/风险上限，只改等待与失效规则；`run_local_backtest`
+  事件重放，撮合改为 open<限价 + 每分钟参与率 cap）：
+  - 全窗口 K=3 无闸门 +11.49% / Sharpe 2.20 / MDD −1.36% / 11笔(9胜) / 到期撤销6次；
+    WAIT +9.59% / 1.81 / −2.07% / 11笔(8胜)，且段3仍 −0.76%；
+  - **K=3 + fade≤2.0%：+12.34% / 2.38 / −1.09%，段3回到 0.00%**，且不排除任何一笔盈利信号
+    （研发7笔 fade 均 ≥−1.5% 全保留；段2的 4c34db1f fade −2.56%、段3的 7d18ad60 fade −3.37%
+    恰为两笔不利样本）；参与率 cap 0.03/0.05/0.10/0.20 四口径下闸门均不劣于无闸门；
+    阈值 1.5%/2.0%/2.5% 结果一致（取 2.0% 居中，不针对单段调参）。
+  - 用已披露 open 序列直接外推段3的 WAIT 反事实：剩余 11,500 股会在 13:37(@15.18) 成交，
+    全仓 33,700 股同样 15.01 止损 → 亏损 ¥6,540 vs 实际 ¥4,308，**CANCEL 少亏约 ¥2,232**。
+  - 明确不采用：`lookback_min=60`（研发窗口更高但段2/段3机会从 5+1 降到 4+0，单段拟合）、
+    K=5/K=8（增益来自陈旧委托迟到成交）、D+1 突破位止损（全样本 +1.19%/6胜14 劣于
+    现行 +1.94%/11胜14）。
+- memory 兼容：**schema 仍为 2**，不删除既有键；只新增可选 `day_hi`（float/None）、
+  `cancel_inflight.orig`（int）、`stats.fade_blocked`（int），全部经 `initialize/_ensure_mem`
+  的 setdefault 迁移，现金、持仓、仍有效未完成订单与 entry/pos/exit/stats/recon/hist 延续。
+  段3收盘时账户空仓、无挂单，无残留订单需要继承；部分成交保留持仓、剩余量作废的处理
+  已在 7d18ad60 上通过真实回执验证。
+- 工具错误与修复：本轮 3 次 `LOCAL_COMMAND_FAILED` 均为研究脚本自身缺陷——
+  (1) 试图把合并结果写入 `data/merged_seg3.json`（研究容器只读文件系统）→ 改为一次调用内
+  读全部 `data/query_0*.json` 并在内存合并；(2) `%` 格式化占位符与参数数量不匹配
+  `not enough arguments for format string` → 改 f-string；(3) 重放器里把 `order` 初始化成
+  `[]`、并对 `seen` 误用字符串切片，`list indices must be integers or slices, not str` →
+  统一 `order=None` 守卫、用普通整数长度做滚动窗口裁剪。另外我一度把研究脚本写进
+  `backtest.py`，立即恢复为 `finlab.sdk.launch("strategy.py","params.json")` 提交入口。
+- 执行验证：修改 strategy.py / params.json 后不带参数 `run_backtest` 通过，
+  `execution_verified=true`（仅确认可执行，不含平台研究期评分）。
+- 保留意见：fade 闸门只作用于入场决策，已成交部分仍须等 D+1 出场；机会稀少使单段结果
+  由 1~2 笔决定，段4~7 若为强势上涨段，该闸门与 K=3 的取舍需要用新披露回执再检验。
+
+
+
+## 正式段4后（保持 v3.2 不变）— 可见窗口 [2398-01-04, 2399-05-30)
+- 决定类型：**保留**。strategy.py / params.json / backtest.py 一字未改；只更新研究记录
+  （RESEARCH.md §2、§6.6、§7.6、§8、§9、§11）。执行文件本轮无改动，按协议无需重复
+  run_backtest，`execution_verified=true`（v3.2 提交轮验证）继续有效。
+- 使用证据：
+  1. `reports/segment_4/metrics.json`（`formal_segment=4, synthetic=false,
+     scope=cumulative_checkpoint_history`）：累计净收益 **+2.09715%**（与段3末相同）、
+     累计 MDD **−4.81899%**（不变）、累计日收益年化 Sharpe **0.49914**（段3末 0.57546，
+     为段4 的 46 个零收益日稀释所致）、final_equity **¥1,020,971.5375**（与段3末逐分相同）。
+     段4单独净收益 **0.0000%**。
+  2. `reports/segment_4/orders.csv / trades.csv`：段4新增仅 1 笔订单——
+     **cd395191-05f3-496d-8ba3-23068fbb5b1d**，buy limit 12.92，qty **39,500**
+     （=⌊0.5×¥1,020,971.5375/12.92⌋×100，与账本公式逐股吻合），
+     created `2399-03-17T11:06`，等待合格分钟 11:07/11:08/11:09（open 12.95/12.96/12.94
+     均高于限价），age=3 触发 `ctx.cancel`，updated `11:09`，`status=cancelled`、
+     `filled_quantity=0`、`duration=3m`；trades 无成交，走 `cancel_confirmed_nofill`。
+     段4无 ENGINE_ORDER_REJECTED、无重复单、无部分成交样本（核心情形机会数 0）。
+  3. 新查询 `data/query_04_001~004.json`（offset 0/5000/10000/15000 → 5000/5000/1568/0
+     行，`has_more=false`；11,568 根 / 48 个交易日；`meta.stage=4`，
+     `disclosure_range=[2398-01-04, 2399-05-30)`）；合并全窗 81,458 根 / 338 交易日。
+- WAIT vs CANCEL 新证据（RESEARCH 6.6 / 7.6）：cd395191 若不撤单，已披露 open 序列显示
+  13:16 首触（12.91 ≤ 12.92），此后 89 分钟 open 持续低于限价（最低 12.66），参与率
+  cap 0.03/0.05/0.10/0.20/不限五种口径都会在当日成交满 39,500 股（加权 12.906~12.910，
+  计龄约 41~45 个合格分钟），次一交易日 `2399-03-20`（03-18/19 日历缺口）14:33 市价
+  退出 @12.57 → **−¥14,077~−¥14,228 ≈ −1.38% 权益**；CANCEL 实际 0 股 / ¥0。
+  "越晚成交越毒性"在正式账户第三次成立（段1 16m、段3 部分成交、段4 迟到满成交），
+  且本例 K=3/5/8 均避开成交，只区分 CANCEL-vs-WAIT，不区分 K；K≥3 下界证据不变。
+- 一致性校验：重放 03-17 信号簇（11:05/11:06/11:07/11:10 四根连续满足原始突破条件，
+  fade −0.31%~−0.92% 全过闸门），仅首根转化为真实订单，其余被在途互斥 +
+  `submit_grace_bars=6` 拦截，与 orders.csv 唯一订单一致 → v3.2 状态机与披露回执无矛盾；
+  段4 fade 闸门 0 次拦截、0 次误杀（无新证据支持调阈值，保持 2.0%）。
+- 未采纳的备选：放宽 `open_gap_min_pct` 至 0.5%（段4会新增 03-21/05-09/05-18 三天 8 笔
+  信号，但 0.5% 门槛在研发+段1证据中胜率 0%，已否）；为增加机会调低 K（会与平台常规
+  created+3m 撮合冲突，撤掉段2三笔盈利入场，已否）。
+- 工具错误与修复（本轮 2 次 `LOCAL_COMMAND_FAILED`，均为研究脚本自身缺陷，未触及执行文件）：
+  (1) `ValueError: min() arg is an empty sequence`——误以为存在 09:31 起始的旧式交易日
+      子集；实测全部 338 个披露日均以 09:30 bar 起始，改为按披露集合直接判定；
+  (2) `KeyError: '2399-03-18'`——把日历缺口日当交易日取退出 leg；改为按已披露交易日历
+      取次一交易日（03-20）后成功。
+- memory 兼容：schema=2 未动；段4收盘账户空仓、无挂单，`day/prev_close/buf/hist/
+  pause_left/cooldown/stats/recon` 全部按现有结构延续，无残留订单需要继承。
+- 保留意见：段4单笔使 WAIT−CANCEL 的段内置信主要来自跨段累计（6.1~6.6 全口径同向）；
+  若段5~7 出现"到期撤销后同信号在更低价重入成功"的正样本（K=3 过早撤销的机会成本），
+  届时以新披露回执重新比较，不预先调参。
+

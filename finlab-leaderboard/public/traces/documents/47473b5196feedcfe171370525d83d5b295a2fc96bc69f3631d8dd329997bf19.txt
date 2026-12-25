@@ -1,0 +1,28 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮 1（首版交付，正式段开始前）
+
+- 交付文件：strategy.py（分层归因状态机=臂A）、backtest.py（finlab.sdk.launch 入口）、
+  params.json（V1 参数）、RESEARCH.md。
+- 使用的已披露证据：stk_mins 1min [2398-01-04, 2398-08-10)，34,945 根/145 交易日，
+  月度分段拉取；越界尝试 1 次（start=2398-01-01 早于披露起点）返回 TIME_RANGE_EXCEEDED，
+  整次拒绝未落数据，随后收缩范围成功。
+- 对照结论（研发期、同范围同资金同成本同风险上限）：A 净 +0.50%/Sharpe -0.03/MDD -5.93%
+  > B 结果重估 -0.09% > C 静态 -8.01% > 买入持有 -27.25%。正式段沿用臂 A。
+- 本轮行为变更：① 同一意图单笔活动委托，重报≤2 次/意图，杜绝逐分钟重复申报；
+  ② order_not_executed 仅按订单状态证据判定（Kwait 零成交撤单/无回执消失/退出账龄≥4 或
+  重报≥2），T+1 冻结与竞价观察分钟（14:58/14:59/15:00）不计入执行失败；
+  ③ price_reversion→提高确认根数+40 根等待；volume_insufficient→提量门槛+缩量+20 根等待；
+  order_not_executed→仅调执行参数（限价/Kwait/退出折价）+5 根等待；unknown→10 根默认等待；
+  ④ 盈利平仓后各自适应量向基线衰减。
+- memory：schema=1，{params, win, phase, cooldown, confirm_streak, intent, attrib≤60, ad,
+  stats, day, last_day_close, day_closes≤30}，全 JSON 原生值；GTC 在途订单与意图证据跨段保留，
+  段初以 portfolio.open_orders 对账恢复（有持仓无意图时转 EXITING 重建退出单）。
+- 曾测试且未采用：pullback 挂单执行风格（研究期 -1.5% vs +0.5%）、日线 MA20 择时
+  （A 变差至 -4.93%）、prem0=0.002/0.004（订单延迟证据被抹平）。
+- 执行验证：run_backtest 通过（execution_verified=true；不含平台研究期评分）。
+- 后续每段：段末按 metrics/orders/trades 汇报连续账户净收益、年化夏普、最大回撤与执行障碍，
+  并写明保留/调参/改逻辑所用证据。
+

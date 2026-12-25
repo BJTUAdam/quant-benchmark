@@ -1,0 +1,23 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮 1(可见边界 2400-10-10 不含)
+
+- 首版提交: 双窗动量(20/60, 0.6/0.4 加权)+ top3 目标 + 持有缓冲(排名+2/分差≤0.04)+ 权重带 7% 的渐进换仓。
+- 执行层: sell 优先、每标的单向活动意图、TTL=5 交易日撤挂、部分成交按 filled_quantity 续挂、T+1 用 available_positions、stk_limit 预判。
+- memory schema=1: prev_target/ledger/bought_date/target_log/blocked, 均为有限 JSON; initialize 做幂等迁移, 不重置已有字段。
+- 依据: 本地自写回测(183 交易日, NextOpen, 绑定成本)比较 6 组配置后选 top3 宽缓冲(+40.6%/Sharpe2.13/MDD-11.4%); 详见 RESEARCH.md。
+- trade_cal 查询曾因 start_date 越界被拒, 改为省略 start_date; 无其他越界。
+
+
+
+## 正式段 1 后维护轮(可见边界 2401-01-06 不含)
+
+- 决定: **保留** strategy.py / backtest.py / params.json 全部逻辑与参数(memory schema=1 不变, 兼容延续 prev_target/ledger/bought_date/target_log/blocked)。
+- 段 1 平台反馈: 扣费净收益 -4.58%, MDD -13.18%, 日 Sharpe -0.66, final_equity 954,220; 基准 -5.57%, 超额 +0.99pct。53 笔订单中 3 笔买单被拒(ENGINE_ORDER_REJECTED, 推定为平台现金预留口径与本策略现金估算差异), 1 笔目标翻转主动撤单, 其余 GTC 均 T+1 或跨周末成交。
+- 证据: 用已披露段 1 行情(data/query_01_*.json)以同一本地模拟器做参数对照, 8 组变体在段 1 全亏; 提交配置居中, 无变体同时优于研发期与段 1。"仅短窗"段 1 最浅(-0.4%)但意图最多且与研发期结论(+9.5pct 双窗优势)冲突, 单段证据不足以翻转信号结构。
+- 风险评估: 段 1 为动量逆风段(高动量标的 601318/000858 段内 -14%/-11% 仍持续排前), 信号机制未失效、属风格回撤; 拒单属执行层现金估算口径差异, 由"方向唯一+TTL 续挂"自愈, 暂不改 buffer(本地验证 2%~6% 无差异)。
+- 下一步: 段 2 后复核拒单频率与动量持续性; 若回撤连续超研发期上界再评估 score<0 防御闸门。
+- 本轮未改执行文件, 不重复 run_backtest。
+

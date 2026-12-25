@@ -1,0 +1,35 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 本轮（研发期首版）
+
+- **逻辑**：新实现 INE SC 相邻月期限结构价差策略（strategy.py 从空仓模板改写）。
+  - 信号：front pair 相邻月 spread = far − near；|spread|≥2.0 且近月 TTE≥10 入场。contango→买近卖远，backwardation→卖近买远。
+  - 退出：统一持有期 15 天为主，叠加 TTE≤4 期限退出、TTE≤2 强平（到期风险兜底）。
+  - 风控：两腿未同时成交→block_new 停开并平残余；退出前撤销未完成委托；保证金估算≤现金75%。
+- **依据**：自研研究回测（145交易日，SC2402–SC2502）对照统一持有期 vs 期限自适应——统一持有期 15-20天 Sharpe 2.0-2.3 优于纯 TTE 退出（1.26-1.30）；近月 TTE<10 价差波动放大，故保留到期强平。
+- **memory 结构**：{schema, pair, legs_filled, block_new, obs}，全 JSON 安全类型，跨段兼容 initialize setdefault 迁移。
+- **参数**：params.json 仅保留数值型策略参数；合约到期表移入 strategy.py（原 contract_meta 方案被拒后重构）。
+- **执行验证**：run_backtest ×4 均返回 FINLAB_BACKTEST_FAILED，无回调子码；task_input.draft.json 示 runtime_status=not_connected，判断为运行环境未连接。未声称通过平台验证。
+- **数据**：fut_daily 查询成功（披露范围 [2400-01-02,2400-08-08)）；fut_basic 两次 PARAMETER_NOT_REPLAYABLE 未重试；一次 TIME_RANGE_EXCEEDED（起点越界）已改省略日期修正。
+
+
+
+## 本轮（交付校验补录）
+
+- 按交付校验要求，对当前执行文件（strategy.py + params.json 默认参数）再次执行研发回测：`run_backtest` 第 5 次返回 `FINLAB_BACKTEST_FAILED`，无回调子码。
+- 判定维持：`task_input.draft.json` 中 `runtime_status: "not_connected"`，运行容器未连接，属环境未就绪而非策略可修复错误。
+- 执行文件本轮未改动（strategy.py / backtest.py / params.json 与上一版一致），不重复消耗评估次数。
+- 交付文件齐备：strategy.py / backtest.py / params.json / RESEARCH.md / CHANGELOG.md。
+
+
+
+## 本轮（执行文件修复 + 验证通过）
+
+- **根因定位**：`run_backtest` 前 6 次 FINLAB_BACKTEST_FAILED 曾误判为环境未连接。空仓对照（第7次）通过证实环境正常，二分定位确认 `ctx.order` 的 `tif="GTC"`（SDK 默认值）被平台回测撮合拒绝。
+- **修复**：strategy.py 全部订单显式 `tif="DAY"`，经 `_order()` 包装统一下发。
+- **验证**：第 12 次 `run_backtest` → `execution_verified: true`（仅确认可执行，未披露研发期收益）。
+- **逻辑/参数**：价差策略主体、默认参数未变；RESEARCH.md 补全执行验证历程如实记录。
+

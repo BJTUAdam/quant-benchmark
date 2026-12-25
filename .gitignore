@@ -8,6 +8,7 @@ __pycache__/
 .DS_Store
 
 # Local credentials and machine-specific overrides
+/.mem-plugin/
 .env
 .env.*
 *.env

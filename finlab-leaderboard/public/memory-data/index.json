@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "batches": [
+    {
+      "id": "2026-11-25-swe-2",
+      "model": "devin/swe-2",
+      "date": "2026-11-25",
+      "dataset": "FinLab Work v2"
+    },
+    {
+      "id": "2026-11-23-deepseek-flash",
+      "model": "deepseek-flash",
+      "date": "2026-11-23",
+      "dataset": "FinLab Work v2"
+    }
+  ]
+}

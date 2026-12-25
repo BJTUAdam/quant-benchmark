@@ -1,0 +1,46 @@
+/* Shared frame and page sections. */
+.wrap { width:100%; max-width:var(--wrap); margin:0 auto; padding:0 28px; }
+.fb-root { position:relative; }
+.progress { position:fixed; inset:0 0 auto 0; height:2px; z-index:60; transform-origin:0 50%; transform:scaleX(0); background:linear-gradient(90deg,var(--accent-light),var(--accent),var(--accent-deep)); }
+.header { position:fixed; top:0; left:0; right:0; z-index:50; transition:background .4s var(--ease),box-shadow .4s; }
+.header.scrolled { background:color-mix(in srgb,var(--paper) 80%,transparent); backdrop-filter:blur(14px) saturate(1.4); -webkit-backdrop-filter:blur(14px) saturate(1.4); box-shadow:0 1px 0 var(--line); }
+.nav { display:flex; align-items:center; justify-content:space-between; height:68px; }
+.brand { display:inline-flex; align-items:center; gap:10px; font-family:var(--sans); font-size:1.2rem; font-weight:500; white-space:nowrap; }
+.brand svg { color:var(--accent-deep); }
+.links { display:flex; gap:2px; align-items:center; }
+.links a { font-size:.88rem; color:var(--soft); padding:7px 13px; border-radius:999px; transition:background .25s,color .25s; }
+.links a:hover { background:var(--accent-soft); color:var(--ink); }
+.links a[aria-current="page"] { background:var(--accent-soft); color:var(--accent-deep); font-weight:600; }
+.nav-compact { display:none; }
+
+.hero { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); align-items:center; min-height:0; gap:56px; padding-top:112px; padding-bottom:28px; }
+.hero-copy { min-width:0; }
+.hero h1 { font-family:Georgia,'Times New Roman',serif; font-size:clamp(2.8rem,4.4vw,4rem); font-weight:500; line-height:1.06; letter-spacing:-.035em; margin:0 0 24px; }
+.hero h1 em { display:inline-block; white-space:nowrap; font-style:italic; font-weight:400; color:var(--accent-deep); }
+.lead { font-size:1rem; line-height:1.95; max-width:48ch; }
+.fb-stats { display:flex; flex-wrap:wrap; gap:38px; margin:24px 0 26px; }
+.fb-stats div { display:flex; flex-direction:column; }
+.fb-stats b { font-family:var(--sans); font-weight:500; font-size:2.6rem; line-height:1; letter-spacing:-.02em; color:var(--ink); font-variant-numeric:tabular-nums; }
+.fb-stats span { font-size:.83rem; color:var(--muted); margin-top:8px; letter-spacing:0; }
+.ctas { display:flex; gap:12px; flex-wrap:wrap; }
+
+.fb-sec { padding:56px 28px 0; opacity:1; transform:none; scroll-margin-top:24px; }
+.fb-sec h2 { display:flex; align-items:center; gap:12px; font-family:var(--sans); font-size:1.625rem; font-weight:600; line-height:1.5; letter-spacing:.015em; color:#18243f; margin:0 0 8px; }
+.fb-sec h2::before { content:""; flex:none; width:4px; height:.9em; border-radius:3px; background:var(--accent); }
+.sec-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; column-gap:28px; row-gap:16px; margin-bottom:22px; }
+.sec-head p { margin-top:0; color:var(--soft); line-height:1.9; max-width:64ch; }
+#ranking .sec-head h2 { margin-bottom:0; }
+.fb-sec.overview-section { padding-top:16px; }
+.overview-head { margin-bottom:18px; }
+.overview-actions { display:flex; align-items:center; gap:12px; }
+.overview-view-switch { display:flex; align-items:center; gap:3px; padding:4px; border-radius:9px; background:var(--paper-2); }
+.overview-view-switch button { display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:6px 12px; border:0; border-radius:7px; background:transparent; color:var(--soft); font-size:14px; cursor:pointer; white-space:nowrap; }
+.overview-view-switch button[aria-pressed="true"] { background:#fff; color:var(--accent-deep); box-shadow:0 1px 4px #18389818; font-weight:600; }
+.overview-view-switch button:hover { color:var(--accent-deep); }
+.overview-panel { min-width:0; overflow:hidden; background:#fff; }
+.overview-panel--table { overflow-x:auto; }
+
+.footer { display:flex; justify-content:space-between; align-items:center; gap:18px; flex-wrap:wrap; margin-top:64px; padding-top:24px; padding-bottom:32px; border-top:1px solid var(--line); font-size:.85rem; color:var(--muted); }
+.footer nav { display:flex; gap:18px; flex-wrap:wrap; }
+.footer nav a { color:var(--soft); transition:color .25s; }
+.footer nav a:hover { color:var(--ink); }

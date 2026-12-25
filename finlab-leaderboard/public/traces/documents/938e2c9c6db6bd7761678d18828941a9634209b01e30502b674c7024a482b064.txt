@@ -1,0 +1,76 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版 (当前提交)
+- 新逻辑：分钟收盘突破过去 200 根 bar 高点 + 量>3×前15根均量 → `plan_add` 买入 equity×0.6；持仓低触 −1.2% 或尾盘前 → `plan_exit` 卖全部可卖。
+- 双队列 + 在途单去重；`entry_price` 由 on_trade 校正；当日锁定量由 `positions−available_positions` 隐含管理；T+1 由平台执行。
+- memory schema v1：`bars`(≤620根)、`plan_add`/`plan_exit` 队列、当日计数、`last_exit_idx`、环形 `log`(≤40)。initialize 仅 setdefault，兼容后续段恢复。
+- 依据：研发期 145 日数据显示单票整体下跌(买入持有−26%)，200–220 分钟级放量突破显著优于短周期；本地复现净收益≈+5%且邻域稳健。
+- params.json 新增全部策略参数（无历史参数需迁移）。已通过平台 run_backtest 执行验证。
+
+
+
+## 段1末维护（段1反馈：ret −2.33%, sharpe −1.30, mdd −6.27%）
+- **调参**：`lookback_min` 200→220，`vol_window` 15→20，`vol_mult` 3.0→3.5。依据：研发期与段1双区间对照，该组合研发 +9.5%/sh1.66、段1 −0.2%/−0.10，且 lb 180–220 × volm 3.5–4.0 邻域均为正平台；放量门槛上调过滤段1弱市假突破（17→12 笔）。其余参数不变。
+- **改逻辑（执行健壮性，非信号逻辑）**：
+  1. `on_order` 收到本标的卖单状态时清空 `plan_exit`——修复段1中卖单全成后尾随下发重复退出单被 `ENGINE_ORDER_REJECTED`（orders.csv 中 6 笔拒单实证）。
+  2. 退出决策用 `snap_avail + open_sell` 回补估算真实旧仓可卖，并要求 `open_sell==0` 才下发——`available_positions` 为 bar 收盘快照，不含刚提交的在途卖单。
+- **memory**：schema 1→2（仅版本号；全部既有键保留、仅 setdefault），与既有账户/未完成订单/持仓兼容；队列项结构不变。
+- 核对记录（2398-08-25 突破+旧仓同日处置，订单 `6345296f`/`236cb107`/`965af56d`）已写入 RESEARCH.md。
+- 已通过平台 run_backtest 执行验证。
+
+
+
+
+## 段2末维护（段2反馈：累计 ret +6.57%, sharpe 1.40, mdd −7.34%；段2单段约 +9.1%）
+- **保留信号逻辑与全部交易参数**：`lookback_min=220, vol_window=20, vol_mult=3.5, target_frac=0.6, stop_frac=0.012` 等不变。依据：该参数集在段1阴跌市控制回撤（−2.3% vs 持有 −12.4%）后在段2上涨市取得单段约 +9.1% 的正式收益，两段相反市况均验证稳健，无过拟合迹象，收敛。
+- **改逻辑（执行健壮性，非信号逻辑）**：新增 `last_sell_idx` + `exit_settle_min=4` 卖出结算冷却。依据：reports/segment_2/orders.csv 中仍有 5 笔尾随 `ENGINE_ORDER_REJECTED`（`98a965ee`/`155712f5`/`31a3e1d2`/`db69c8d9`/`e1a2c8c3`），均发生在 eod 卖单全成后约 3 根 bar——`positions/available_positions` 快照滞后约 3 bar，而 `plan_exit` 2-bar 有效期恰已过期、`open_sell` 已为 0，导致按虚增的 real_avail 重复下发。修复：在途卖单存续期间与每次卖出成交持续锚定 `last_sell_idx`，冷却 4 根 bar 内不评估退出；残余旧仓冷却结束后仍按真实可卖补发。
+- **memory**：schema 2→3（仅版本号；新增 `last_sell_idx` 键，全部既有键保留、仅 setdefault），与既有账户/未完成订单/持仓兼容；队列项结构不变。
+- 段2核对记录（11-22/11-23 突破新增+旧仓退出+尾随拒单链条，订单 `d57c9a30`/`d4959b88`/`155712f5`）已写入 RESEARCH.md。
+- params.json 仅新增 `exit_settle_min: 4`，其余参数未动。
+- 已通过平台 run_backtest 执行验证。
+
+
+
+
+## 段3末维护（段3反馈：累计 ret +3.68%, sharpe 0.58, mdd −7.83%；段3单段约 −2.7%）
+- **执行层验证**：段3 orders.csv 零拒单，段2末引入的 `last_sell_idx`+`exit_settle_min=4` 结算冷却完全消除尾随 `ENGINE_ORDER_REJECTED`；13 买 13 卖全部 filled。执行逻辑保留不变。
+- **调参**：`vol_mult 3.5→4.0`。依据：段3 亏损集中在 1-2 月震荡市的弱放量假突破连续止损（13 笔中 8 亏，7 笔为止损退出）；本地邻域扫描显示 vm4.0 在段3滤掉 2 笔失败信号（段3 ret −1.4%→0.0%，mdd −7.2%→−5.1%），全披露期收益 +6.7%→+5.6% 可接受，vm3.5–4.0 邻域均为正平台。vm4.5 dev 转负不采用；lb180/260、stop0.008/0.016、tgt0.5/0.7 在 dev 与段3窗口间无一致优势，全部保留原值。
+- **不改信号与队列逻辑**：plan_add/plan_exit 双队列、止损/尾盘纪律、结算冷却、T+1 台账维持原实现。
+- **memory**：schema v3 不变，无新键；与既有账户/未完成订单/持仓兼容。
+- 段3核对记录（01-30→02-01 突破新增+止损退出链条，订单 `55a4c2d5`/`fb429765`/`1e21d786`/`e1367568`）已写入 RESEARCH.md。
+- params.json 仅 `vol_mult` 改动；strategy.py/backtest.py 未动。已通过平台 run_backtest 执行验证。
+
+
+
+
+
+## 段4末维护（段4反馈：累计 ret +4.75%, sharpe 0.60, mdd −9.55%；段4单段约 +1.03%）
+- **执行层验证**：段4窗口 22 笔订单（11 买 11 卖）全部 `filled`，**连续第二段零拒单**；累计 12 笔 `ENGINE_ORDER_REJECTED` 全部为段1/段2 遗留（2398-08→12），`last_sell_idx`+`exit_settle_min=4` 结算冷却又一段根治尾随拒单。执行逻辑保留不变。
+- **保留全部参数与逻辑**：`lookback_min=220, vol_window=20, vol_mult=4.0, target_frac=0.6, stop_frac=0.012, cooldown_min=10, exit_settle_min=4` 不变。依据：
+  1. 段4为标的 −11.5% 下跌市，策略单段 +1.03% 显著优于买入持有；本地复现段4 +1.82%/mdd −2.52%/11 笔，与正式同向同量级；
+  2. 邻域扫描（段4窗口 × 全披露期 2398-01→2399-05）：vm3.5/vm4.5/lb260/tgt0.5/cool30 各方向无一致优势，vm4.0 全期 +7.57% 居邻域最高档且三段相反市况稳健；
+  3. stop0.016 全期 +10.08% 为唯一表面占优项，但段4窗口无差异（+1.78% vs +1.82%），优势集中早期样本，且放宽止损与累计 mdd −9.55% 创新高后的风控目标相悖，不采用。
+- **队列/触发/失效/恢复复核结论**：双队列 + `open_orders` 在途去重 + `snap_avail+open_sell` 回补估算 + 2-bar 失效 + `on_order` 清 `plan_exit` + `on_trade` 校正 `entry_price` + `last_sell_idx` 结算冷却的完整链路，经四段真实撮合验证无缺陷，无新增障碍类型。
+- **memory**：schema v3 不变，无新键；与既有账户/未完成订单/持仓兼容。
+- **核对记录**：05-05→05-10 突破新增+隔夜旧仓尾盘退出+次日再入+止损链条（订单 `c3bbe44c`/`fcc65e34`/`ca639d6b`/`f928b3fa`）已写入 RESEARCH.md。
+- 本轮仅追加研究记录，`strategy.py`/`backtest.py`/`params.json` 未改动，沿用已通过 run_backtest 验证的执行文件。
+
+
+
+
+## 段5末维护（段5反馈：累计 ret +5.06%, sharpe 0.53, mdd −9.55%；段5单段约 +0.30%）
+- **执行层验证**：段5窗口 29 笔订单（15 买 14 卖）全部 `filled`，**连续第三段零拒单**；累计 12 笔 `ENGINE_ORDER_REJECTED` 全部为段1/段2 遗留，`last_sell_idx`+`exit_settle_min=4` 结算冷却又一段根治尾随拒单。执行逻辑保留不变。
+- **保留全部参数与逻辑**：`lookback_min=220, vol_window=20, vol_mult=4.0, target_frac=0.6, stop_frac=0.012, cooldown_min=10, exit_settle_min=4, exit_before_close=225` 不变。依据：
+  1. 段5为标的弱震荡市（+1.2%），邻域参数段5差异幅度都很小（最优 eod235 仅 +1.01%），属单段噪声不构成调参信号；
+  2. lb180 全期 +10.20% 表面占优但段5仍 −0.43%，优势集中早期样本，缩短回看会引入更多弱市假突破，与 vm4.0 过滤冲突；
+  3. eod235 段5最优但延长隔夜敞口、改变"尾盘仅观察"纪律，其改善主要来自 7-28 单笔大盈的偶发时点，非系统性优势；
+  4. 当前参数经五段相反市况（阴跌/上涨/震荡/急跌/弱震荡）验证无过拟合，全期 +7.36% 居邻域中上，队列/触发/失效/恢复链路连续三段零拒单。
+- **本地回测工具修复**：复跑脚本因 82k bars × 邻域配置的 O(lookback) 逐 bar 窗口计算超时（TimeoutExpired），已改用单调队列滚动最大值+增量日计数重写 simulate，复跑成功。
+- **状态延续**：段末 08-08 11:16 一笔 51,900 股买单（order `12388860`，成交 12.193）未平仓延续至段6，由 `positions/available_positions`+`entry_price` 台账自动纳入旧仓退出与止损监控，无需改状态结构。
+- **memory**：schema v3 不变，无新键；与既有账户/未完成订单/持仓兼容。
+- **核对记录**：07-31→08-04 突破新增+隔夜止损退出+再入+尾盘退出链条（订单 `37363aab`/`39cdfe68`/`b44ef816`/`e215ce99`/`12388860`）已写入 RESEARCH.md。
+- 本轮仅追加研究记录，`strategy.py`/`backtest.py`/`params.json` 未改动，沿用已通过 run_backtest 验证的执行文件。
+

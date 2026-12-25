@@ -23,7 +23,11 @@
 
 `isolated_memory` 只控制是否使用逐题隔离凭证。启用隔离记忆时，新测试会清空本题轨迹的记忆空间，续跑会沿用该轮记忆。私有凭证存放在 `mem-plugin/data/trajectory-credentials/`。[按标签签发凭证](../mem-plugin/README.md#6-隔离测试轮次)
 
-`memory_handoff` 控制是否跨阶段交接记忆摘要。开启时，名为 `memory` 的 MCP 服务须兼容 `memory.record` 和 `memory.get` 的交接字段，并使用本轮专属的令牌或空间。服务地址和令牌环境变量由实验配置指定。
+`memory_handoff` 控制是否跨阶段交接记忆摘要。初始科研交付通过校验后保存科研摘要，每个正式段取得平台回执后保存该段摘要。从第 2 段开始，新的模型会话携带初始科研摘要和上一正式段摘要。摘要通过 MCP 保存，本轮的交接快照位于 `private/memory-handoffs/`。MCP 无法核验交接内容时使用本轮快照中的已验证事实。
+
+开启交接时，名为 `memory` 的 MCP 服务须兼容 `memory.record` 和 `memory.get` 的交接字段。更换服务时在实验配置里指定地址和凭证。其他服务可使用各自的工具协议，配置 `memory_handoff: false`，并由该服务提供本轮专属的令牌或空间。`isolated_memory: true` 会使用本地 mem-plugin 签发轨迹凭证。如由外部服务管理凭证，设为 `false`，按该服务配置 MCP 工具，并关闭 `load_mem_plugin_skill`。
+
+评测画像可通过 `user_profile` 按正式段号配置模拟用户偏好。启用时须使用逐题隔离凭证，并在 MCP 工具白名单开放 `memory.run_profile.get` 和 `memory.run_profile.patch`。每段开始读取本轮已有画像。在有新模拟用户反馈的阶段，Agent 须先归纳并成功写入画像，再完成交付。画像路径为 `.mem-plugin/<run-id>/USER.md`，文件首次写入时创建。轨迹的 `user_profile` 字段和工具记录可用于核对读取与更新。
 
 ## 启动
 
@@ -39,6 +43,43 @@ archive_day=$(date +%F)
 `prepare` 准备本地运行目录，`start` 启动或续跑并调用模型，`status` 查看进度。对照实验显式传入每道题的配置路径。省略路径时优先寻找 `finlab.v2.work-v2-t01.local.json`，该文件缺失时寻找 `finlab.v2.skills.local.json`。使用旧的 `benchmark/<文件名>` 路径时，若根目录没有该文件，会查找日期目录中最近的一份同名配置。
 
 研发模型的每次请求遇到可重试的网络或 HTTP 错误时，最多重试两次，依次等待 2 秒和 4 秒。正式回测遇到可反馈的策略错误时，Agent 在本段剩余预算内最多修复两次，已提交的段继续沿用。使用新 `run_id` 可以在保留已有结果的情况下重新做一轮测试。
+
+### q04 画像测试
+
+按 [B30 服务器步骤](batch-runner.md#在服务器上运行-b30) 准备私有数据、镜像和模型凭证。等 mem-plugin 就绪后，从仓库根目录生成本轮配置并运行。第 1 段提供模拟用户的初始偏好，第 2 段更正复盘顺序。
+
+```bash
+run_id="b30-q04-profile-$(date +%Y%m%d-%H%M%S)"
+config="benchmark/$run_id.local.json"
+python3 - "$run_id" "$config" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+run_id, config = sys.argv[1:]
+base = Path("trajectory-runner/benchmark/finlab.v2.b30.example.json")
+settings = json.loads(base.read_text(encoding="utf-8"))
+settings["run_id"] = run_id
+binding = Path(settings["task"]["binding"])
+settings["task"]["binding"] = str(binding.parent.with_name("q04") / binding.name)
+settings["user_profile"] = {
+    "1": "我希望策略复盘先列累计收益，再列最大回撤；策略修改需简述复验依据。",
+    "2": "更新长期复盘偏好，今后先列最大回撤，再列累计收益；仍需简述复验依据。",
+}
+for skill in settings["skills"]:
+    if skill["name"] == "mcp":
+        for server in skill["config"]["servers"]:
+            if server["name"] == "memory":
+                server["allowed_tools"].extend(["memory.run_profile.get", "memory.run_profile.patch"])
+with (Path("trajectory-runner") / config).open("x", encoding="utf-8") as target:
+    json.dump(settings, target, ensure_ascii=False, indent=2)
+    target.write("\n")
+PY
+
+./trajectory-runner/start.sh start "$config"
+```
+
+默认执行科研阶段和七个正式阶段。仅验收画像创建、读回和更新时，给启动命令追加 `--through-segment 2`，任务会在第二个正式阶段结束后按计划暂停。在同一终端执行 `cat ".mem-plugin/$run_id/USER.md"` 查看 Agent 写入的内容。
 
 ## 产物
 

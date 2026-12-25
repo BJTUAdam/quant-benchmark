@@ -1,0 +1,16 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发首轮（披露至 2400-10-09，不含）
+
+- 首次实现：价量冲击 → 事件簿（同向合并/追加、反向退出、T+1 可卖预算、
+  单在途订单、on_order/on_trade 归属、每日事件簿与实际持仓对账）。
+- 数据修复：显式 start_date=24000101 越界被拒后，改为省略 start_date
+  让服务端按披露范围 [2400-01-02, 2400-10-10) 返回。
+- 参数经本地自实现回测扫描（32 组）：提交 vr_min=2.5/ret_min=4%/
+  entry_frac=0.45/add_frac=0.20/trail=0.10/max_hold=20。
+- memory 结构：schema=1，hist≤80 条、events 有界、order_map 按订单 id。
+- run_backtest 通过（execution_verified）。
+

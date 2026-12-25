@@ -1,0 +1,53 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 2024 研发期 · 首版交付（q03）
+
+**决定**：提交均值回归 + 限幅上移目标 + 趋势否决只暂停新增的批次化策略。
+
+**依据**：本地回测对照显示，本样本区间下破后常暴力回归，"下破强退"方案
+-14%~-16% 收益且卖在最低点；关闭强制退出、目标只上移不下移后 +21.6%、
+Sharpe 1.24。趋势否决仅用于暂停新增，避免下跌中加仓，同时不平旧仓。
+
+**memory 结构**（schema=1，跨段承接，全部 JSON 原生类型）：
+- `batches`：{key, qty, settle_date, emid, elo, tgt, entry_date, entry_close}
+- `exit_intents`：{batch_key, qty, reason, expire, target_at_intent, entry_target, intent_date}
+- `veto_count` / `last_buy_date` / `observations`
+更新代码后 initialize 用 setdefault 迁移，不重置旧批次与意图。
+
+**执行验证**：`run_backtest` 不带参数通过（首轮因 `from __future__`
+被判定未声明依赖而 SUBMISSION_INVALID，移除后通过）。
+
+**风险**：样本依赖尾部暴涨行情；后续段若单边下跌将持有浮亏批次。
+
+
+
+## 正式段 1 末复核 · 保留逻辑与参数（q03）
+
+**决定**：保留 strategy.py / params.json 不变；仅更新研究记录。
+执行文件未改动，无需重复 run_backtest。
+
+**段 1 证据**（reports/segment_1/）：
+- 收益 -1.39% vs 基准 -5.57%，超额 +4.18pp，回撤 -2.48%；
+  亏损为段末两日持仓浮亏（4×100 股，均价 ~1521，段末收 1475），无卖出。
+- 目标更新机制按设计冻结：区间 mid 始终低于各批 tgt，未发生调整。
+- 趋势否决：01-02/01-03 连续收破下沿，veto_count=2/3，临界未触发；
+  无强退行为符合"否决只暂停新增"的设计。
+- 无退出意图：各批 tgt 高于现价 6.5%~13%，持有期远未到 max_hold。
+
+**关于陈旧参考（b24001129, emid=1694 受 10/08 spike 污染）**：
+评估过"区间失效后向下重建目标"方案并否决——研发期 6–9 月批次入场区间
+同样被前高污染，向下重建会在 9 月反弹早期卖出、错过 10/8 高点退出，
+即对照实验中 -14%~-16% 的失败路径。无新证据推翻"目标只上移"规则。
+
+**memory 兼容**：schema=1 不变；段 1 末状态为 4 批次台账 + 0 意图 +
+veto_count=2，initialize 以 setdefault 承接，旧批次/意图保留原版本。
+
+**风险**：若段 2 起继续单边下跌，veto 将暂停加仓（已临界），但 400 股
+存量随市下行扩大回撤；b24001129 可能持有至 max_hold 后按市价退出。
+
+**证据来源**：reports/segment_1/{equity,orders,trades,metrics}、
+data/query_01_001/002.json（段 1 日线与指数）。
+

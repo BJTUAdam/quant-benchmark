@@ -1,0 +1,31 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版（MINF-005）
+
+- 新建策略：FU 近月量降盘中提前移仓，持近月多头测试仓 position_lots=10。
+- 触发：盘中近月/(近月+次月)累计量占比 <0.60 且活跃分钟≥30 → liquidity_trigger；距到期 ≤10 日 calendar_buffer、≤5 日 force_exit。
+- 移仓执行：先平旧后开新，避免双腿在途叠加。
+- memory schema=1：cum_vol/last_day/active_minutes/current/roll_state/log；每段 initialize 用 setdefault 兼容延续。
+- 证据：已披露 FU2409→2411 日占比 7 月 0.85+ 单调降至 8-07 0.54；盘中 30 分钟后已明显低于均值。
+- 接口确认：仅 ft_mins 1min 与 fut_basic 授权；30min 报 PARAMETER_NOT_FROZEN。
+- 决策：采用 liquidity_trigger 为当段策略，calendar 为对照基线（研发期逻辑内已记录两套触发条件）。
+
+
+
+## 段1末维护（MINF-005，正式段1反馈后）
+
+- 决策：改逻辑（两处小修），沿用 liquidity_trigger 框架与现有持仓/memory。
+- 证据（reports/segment_1/ 与 query_01_00x）：
+  1. FU2501 买单 `00c334d2` 10-08 09:35 挂至 14:36 被 ENGINE_ORDER_REJECTED；当日该合约 224 根分钟 OHLC 全为 2998.0（有量但价格冻结），重发后 10-09 才成交，双腿间隔约 1 交易日。
+  2. 10-08 触发时 cur(FU2411)==nxt，分母实为 2411+2501；原代码依赖"cur==近月"偶然成立，逻辑上有监控盲窗。
+- 变更：
+  - 监控分母改为"当前腿 + 下一到期合约"当日累计量，不再绑定近月身份（_next_after 取代 _near_next）。
+  - 新增 params roll.min_target_volume=500：候选目标当日累计量不足时跳过 liquidity_trigger 与 calendar_buffer（force_exit 保底除外），过滤冻结/极不活跃候选。
+  - memory schema 1→2（字段同名新增 setdefault，兼容延续；log/roll_state/cum_vol 结构不变）。
+- 兼容：已持有 FU2501 多头 10 手与 memory.current=FU2501 延续；下一段 nxt=FU2503。
+- 风险/限制：min_target_volume 无法识别"有量但价格冻结"（FU2501 当日 25,036 手仍冻结），仅弱过滤；保留先平后开顺序，双腿间隔风险仍在。
+- 验证：run_backtest 通过（execution_verified=true）。
+

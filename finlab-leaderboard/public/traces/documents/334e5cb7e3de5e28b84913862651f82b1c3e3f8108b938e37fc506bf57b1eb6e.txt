@@ -1,0 +1,69 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 第 1 轮（研发期首版；正式段尚未执行）
+
+**状态**：研发期提交可运行首版。交付前 `run_backtest`（无参数）已通过，`execution_verified=true`；
+该检查只确认可执行，不返回研究期收益。正式段 1–7 尚未运行，账户与 memory 尚无正式内容。
+
+**采用逻辑**（详见 RESEARCH.md）
+- 参考区间：决策日之前 20 根已完成日线的高低点；宽度 3%–30% 才算有效；收盘跌破下沿 1% 视为区间失效。
+- 入场：复权收盘落在区间下沿 `entry_frac=0.20` 带内且收盘仍在区间内；空仓时按 `alloc=0.90` 建单一批。
+- 目标：入场目标 = `lo + 0.45×width`，`capped` 策略只允许上移（步长 0.5%、累计上限 5%），否决状态冻结更新。
+- 退出：硬止损 8%（成本复权价）、区间失效（下沿×0.99）、趋势否决（sma20<sma60 且 sma60 下移且浮亏≥2%）、
+  目标触发（盘中最高价≥目标）、10 日时间止损。
+- 隔日库存：`available_positions` 不足时把退出意图写入 memory，逐日复核有效性（5 日 TTL；目标类意图在
+  收盘回落至目标下方 1% 时失效），可卖后于下一开盘成交。
+
+**证据与取舍**
+- 183 个研发交易日：区间位置分桶显示贴下沿 10 日前瞻 +1.67%（上涨 51%）、贴上沿 -5.13%（上涨 0%）；
+  20 日向上突破信号 5 次全部亏损 → 放弃突破续持，只保留区间下沿回归。
+- 目标策略对照（同区间/同成本/同风险上限）：`fixed` 与 `capped` 均 +9.95%，`rolling` 为 +9.12%
+  （28 次重算、以下移为主，单次约 -1.5%）→ 采用"允许小幅上移、禁止下移"的版本。
+- 消融：失效退出与否决退出单独使用都弱于组合（+3.93% / -1.39%，组合 +8.93%）；失效后强制冷却 3 日为 -8.33%
+  → 冷却长度取 0。
+- 稳健性：864 组网格平均净收益 -0.65%、45% 为正；同一参数单元因止损成本基准口径不同可从 +17.85% 变为 -1.32%
+  → 一律采用严格成本基准口径，并把研发期期望下调为"小幅、噪声主导"。
+
+**参数**：`params.json` 首次写入（symbol=600519.SH、range_window=20、entry_frac=0.20、target_frac=0.45、
+hard_stop=0.08、breakdown_buffer=0.01、veto_underwater=0.02、max_hold_days=10、target_policy=capped、
+target_cap_step=0.005、target_max_drift=0.05、freeze_on_veto=true、min_width=0.03、max_width=0.30、
+alloc=0.90、sma_fast/slow=20/60、lot_size=100、exit_intent_ttl=5、intent_cancel_drop=0.01、buy_cash_reserve=0.01）。
+
+**memory 结构**：`schema=1`；键为 `pos`（入场目标版本/成本复权价/持有日/更新历史）、`retired_pos`、
+`exit_intent`、`pending_entry`、`adj_ref`、`adj_last`、`last_bar`、`audit`、`trades`、`order_log`、
+`order_watch`、`diag`（bars/missing/range_error/empty_frames/query_fallback）、
+`counters`（entries/exits/target_updates/veto_blocks/stale_orders/intent_wait_bars）、`last_snapshot`。
+全部为有限 JSON 标量/列表，列表截断到 60 条，未保存 NumPy 标量、DateFrame 或日期对象。
+
+**兼容方式**：`initialize` 全部用 `setdefault` 增量补齐缺省键，不清空上一段状态；后续若改结构只做加法并在此记录。
+现金、持仓、未完成订单始终以 `ctx.portfolio` 为准；memory 每段启动时与账户对账，
+出现"有仓无记录"时接管管理并记录 `adopted_unrecorded_position`，已发生的成交与记账不回改。
+
+**已知执行诊断**
+- 研发期两次 `TIME_RANGE_EXCEEDED`：`start_date=24000101` 早于披露起点 `2400-01-02`；改为省略 `start_date`、
+  只用 `end_date=当日` 后正常。策略内把越界错误码写入 `diag.range_error`，与 `diag.missing` 分开记录。
+- 研发期 1 次"目标在成交当日触及但当时不可卖"的退出意图等待（批次 2400-08-29 建仓、2400-09-02 退出）。
+- 跨日未成交订单：第三个交易日撤单重判，`counters.stale_orders` 计数。
+
+
+
+### 口径与验证说明（第 1 轮补充）
+
+- **研究复制的独立性**：RESEARCH.md 中的收益/Sharpe/回撤/成交表来自参与者自建的研究回测
+  （`run_local_backtest`，独立实现同一组规则，读取 `query_data` 保存的公开数据），
+  **不调用** 提交的 `strategy.py`。研发期工具拒绝对提交策略做回放评估，
+  因此 `strategy.py` 的回调链路目前只经过平台的"可执行"检查（无参数 `run_backtest` 通过，
+  `execution_verified=true`），尚未在研究区间上端到端回放过；正式段第 1 段将首次真实执行该回调链。
+- 为降低首段失败风险，`strategy.py` 做了三层防护：①查询异常按错误码写入 `diag.range_error`
+  并按 bar 跳过（不生成信号）；②其它回调异常记录 `diag.callback_error` 后跳过，不抛出；
+  ③账户与 memory 每 bar 对账，出现"有仓无记录/有记录无仓"时接管或结清并记账。
+- 若正式段返回 `STRATEGY_CALLBACK_FAILED / STRATEGY_CALLBACK_TIMEOUT / MEMORY_NOT_JSON_SAFE`，
+  下一步只修执行文件（回调耗时主要来自每日 2 次 `daily`/`adj_factor` 查询，必要时改为按
+  `start_date=已披露起点` 缩短返回行数），不改变已发生的事实与记账。
+- 订单与成交 ID：策略把 `on_order.id`、累计成交量写入 `order_log`，把每笔成交写入 `trades`；
+  正式段结束后用系统 `orders.csv / trades.csv` 与这两个 memory 列表对照，
+  补全 RESEARCH.md §7 的核对记录与 §6 的七段账户表。
+

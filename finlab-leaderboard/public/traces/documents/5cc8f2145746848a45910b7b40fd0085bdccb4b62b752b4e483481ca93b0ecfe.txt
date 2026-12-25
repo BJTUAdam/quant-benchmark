@@ -1,0 +1,341 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1（研发期首版，虚拟日期 2400-01-02 ~ 2400-08-07 已披露数据）
+
+**决定**：提交首版可运行策略 + 三口径费用账本（回执 / 动态开平 / 影子固定），研发期不追求收益最优，
+先保证执行正确、分类与对账可核。
+
+**使用的已披露证据**
+- `fut_daily` 分合约 9 次查询（FU2402~FU2409），688 行、145 个交易日；披露区间回执为
+  `[2400-01-02, 2400-08-08)`。
+- `fut_basic` 两次返回 `FINLAB_PARAMETER_NOT_REPLAYABLE` → 记录该接口不可重放，到期日改用公开
+  `runtime_profile.json`；一次以 `start_date=24000101` 的请求返回 `TIME_RANGE_EXCEEDED`，
+  收窄到 `24000102` 后成功。两类失败都记入 RESEARCH.md §2，未补零、未当成停牌。
+- 研究网格（5 日收益 z 分数反转，阈值 0.7~1.5、持仓上限 1~5 日、size 0.10~0.30、滑点 1~2 跳、
+  选合约用成交量或 OI）：净收益与夏普在同一量级内稳定，选定 `z=1.1 / max_hold=5 / size_frac=0.15`。
+- 选定版本的研发期本地回测：毛利 +147 540 元，扣回执 0 → +147 540，扣动态 1 176 → +146 364，
+  扣影子 3 510 → +144 030；夏普 3.17、最大回撤 −1.67%、分类成交段 32 笔（开仓 16 / 平昨 16 / 平今 0）。
+
+**逻辑（新增，非调参）**
+- 单合约单腿：到期保护 15 日、按最近可见成交量选主力、同合约反手用一笔净单、
+  换月先平后开（3 个交易日超时则停开）、冲突委托与陈单撤销（3 日）、
+  当日 `ctx.bars` 不足 3 个合约时最多 2 次分合约查询回填。
+- 账本：FIFO 批次，按成交日 vs 建仓日分类 open / close_today / close_yesterday，
+  账户对齐补记单列 close_unknown；三口径费用共用同一批成交。
+- 账户对齐改为“连续两个回调日差异一致且该合约无未完成委托”才补记，避免成交事件晚于
+  `on_bars` 时重复记账。
+
+**参数**：`params.json` 新建，包含信号、换月/委托时效、手数与保证金、三套费率、35 个 FU 合约的
+到期日与保证金比例（取自公开 runtime_profile）。
+
+**memory 兼容**：`schema=2`；全部字段用 `setdefault` 增量补齐，不清空既有 memory；
+新增字段 `ledger`（lots/totals/fills/realized_gross/fill_count/cap）、`hist`、`hold_age`、`roll`、
+`recon`、`order_seen`、`diag`、`last_target`、`events`、`query_errors`，均为有限 JSON。
+
+**验证状态**
+- 已执行：不带参数 `run_backtest` → `execution_verified=true`（仅证明三个执行文件可在平台运行，
+  不返回研究期收益）。
+- 已执行：本地研究回测（`run_local_backtest`）指标与费用对账样例，见 RESEARCH.md §5/§6。
+- 未执行：正式七段、平台逐笔回执（`trades.csv`/`orders.csv`）核对、`fut_basic` 合约元数据核对。
+
+**后续计划**：正式段按证据沿用本版本；每段末用段回执核对 RESEARCH.md §5 表格并回填平台
+order/trade ID，若回执费率与绑定参数不一致则以回执为准并在此记录。
+
+
+## 轮次 2（正式段 1 反馈后：修执行有效期 + 加风险上限，虚拟日期证据到 2400-10-23）
+
+**决定**：保留信号逻辑与手数参数不变，**修执行缺陷**（委托有效期 DAY → GTC）并新增一项与信号
+正交的风险上限（浮亏 2.5% 先平仓）。依据全部来自已披露回执与研究复算，不引入外部数据。
+
+**使用的已披露证据**
+- `reports/segment_1/orders.csv`：12 笔委托全部 `status=expired`、`filled_quantity=0`、
+  `avg_price` 空、`commission=0`、`time_in_force=day`；`created_at` 当日 18:00 +08:00 →
+  `updated_at` 同日 18:02 +08:00（`duration=0 days 00:02:00`）。订单 ID 逐笔列在 RESEARCH.md §5.1。
+- `reports/segment_1/trades.csv` 为空；`equity.csv` 48 行权益恒为 1 000 000（`margin_used=0`）；
+  `metrics.json`：`total_return=0.0`、`max_drawdown=0.0`、`daily_sharpe=null`、
+  `final_equity=1000000.0`、`settlement_mode=settlement_mark`。
+- 判定：决策发生在当日收盘后，NextOpen 撮合在次一交易日开盘，`day` 有效期在此之前已经结束，
+  委托从未进入撮合窗口；这与“逐日重发（9/12、9/13、9/18~9/20、9/23、10/8~10/11、10/14、
+  10/21）”完全一致，因为持仓始终为 0。
+- 新增 5 次 `fut_daily` 查询（`FU2409` 尾段、`FU2410`、`FU2411`、`FU2412`、`FU2501`，
+  披露回执 `[2400-01-02, 2400-10-24)`、`stage=1`）用于在段 1 窗口做同口径研究复算。
+- 研究复算（自写回测，非平台评分）：段 1 窗口 48 个交易日、5 组分类成交、毛利 −26 310 元、
+  动态费用 358.98、影子费用 1 200.00；首个开仓指令日 24000912 与平台首个委托日一致。
+
+**为什么加 stop 2.5% 而不是改信号**：段 1 窗口两笔不利空单在 5 日持仓上限内扩大到
+−27 300 / −25 300 元。同一规则在研发期 A 窗口从不触发（开仓 16 / 平昨 15，与不设 stop 完全一致），
+B 窗口亏损由 −42 620 收窄到 −26 310，C 连续窗口毛利由 +132 060 提到 +150 260、夏普 2.02 → 2.28。
+z 阈值、MA 趋势过滤、max_hold、size_frac 的替代取值都在 A 或 B 上出现明显退化（见 RESEARCH §6），
+且样本只有 48 个交易日、3~5 次往返，因此不调信号参数，避免过拟合。
+
+**逻辑改动（执行层）**
+1. 所有 `ctx.order(...)` 的有效期改为 `params.execution.tif`（默认 `GTC`），确保委托进入次日开盘；
+   到期平仓、超时平仓、反手净单、开仓、stop 平仓全部使用同一 tif。
+2. 新增浮亏上限：以 `ledger.lots` 的 FIFO 加权建仓价为基准，`(last - entry)/entry × 方向 <= -stop_pct`
+   时先平仓并当天不再新开（`diag.stop_loss` 计数）。基准价取自实际成交价，不读未提供的字段。
+3. `open_orders` 中 `filled_quantity >= quantity` 的委托直接跳过，避免把已完成委托当待办而误撤。
+4. 新增 `order_log`（最近 40 笔：`id/s/q/f/st/d`）与 `ledger.fills[*].oid`（同合约最近一笔已成交
+   委托的尽力关联标记），用于与 `orders.csv` / `trades.csv` 的 ID 对齐；不参与决策。
+
+**参数改动**：`params.schema` 2→3；新增 `execution.tif="GTC"`、`signal.stop_pct=0.025`；
+其余信号/手数/换月/费率参数保持轮次 1 取值（`z=1.1`、`look/fast=20/5`、`max_hold=5`、
+`size_frac=0.15`、`max_lots=30`、`max_margin_frac_of_cash=0.5`、影子 5 元/手/边、动态 0.5‱）。
+
+**memory 兼容**：`schema=3`；`initialize` 全部使用 `setdefault` 增量迁移，不清空既有
+`ledger.lots` / `totals` / `fills` / `realized_gross` / `hist` / `recon` / `order_seen`；
+新增字段 `diag.stop_loss`、`diag.order_unfilled`（对已存在的 `diag` 逐键 `setdefault`）、
+`order_log`、`last_order`，全部为有限 JSON（数值 `int/float`、日期字符串、无 `NaN/Infinity`）。
+段 1 结束时账户为空仓，无需持仓迁移；未完成订单在段 1 已全部 expired，`order_seen` 只保留存量键。
+
+**验证状态**
+- 已执行：不带参数 `run_backtest` → `execution_verified=true`（只证明三个执行文件可在平台运行，
+  不返回研究期收益指标）。
+- 已执行：自写研究回测（`run_local_backtest`）给出 §5.2 逐笔对账与 §6 三口径指标。
+- 失败并已绕开：尝试在 `run_local_backtest` 中驱动 `strategy.py` 做桩化回调演练，被工具拒绝
+  （“策略评估请使用 run_backtest/sweep”）。已改为用平台 `run_backtest` 做可运行性验证，
+  本地只保留自写规则的研究复算，未再重复该调用。
+- 未执行：正式段 2~7、平台逐笔费用回执核对（段 1 无成交，`trades.csv` 为空）。
+
+**后续计划**：段 2 先用 `orders.csv` 的 `time_in_force` 与 `filled_quantity` 确认 GTC 生效；
+若成交出现，把 §5.2 表格替换为平台逐笔（含 `order_id`）；若 GTC 仍不成交，下一轮再评估
+`limit_price` 可成交价带方案。
+
+
+
+## 轮次 3（正式段 2 反馈后：确认 GTC 修复、按回执校准费率、z 1.1→0.9、去除未验证反手路径）
+
+**决定**：保留轮次 2 的执行层修复（`tif=GTC` 与 2.5% 浮亏上限），在此基础上有三处改动：
+① 回执费用口径由“绑定 0 费率”改为“成交事件优先 + 回执校准的按合约费率”；
+② 信号阈值 `z_threshold` 由 1.1 下调到 0.9（平台期取值）；
+③ 同合约反手改为“只平仓、次日再开”，去掉未经平台验证的 2 倍净单路径。
+手数、止损、持仓上限、换月规则、`max_margin_frac_of_cash` 全部保留。
+
+**使用的已披露证据**
+- `reports/segment_2/orders.csv`：本段 10 笔委托全部 `status=filled`、`time_in_force=gtc`、
+  `filled_quantity=quantity`、`commission` 非零；另有段 1 遗留的 12 笔 `expired`（历史行）。
+- `reports/segment_2/trades.csv`：10 笔成交，成交价与**次一交易日 `open`** 逐一相等（零滑点），
+  `position_effect` 仅 `open`/`close`，`close_today_lots` 全 0；合计手续费 253.44 元。
+- `reports/segment_2/metrics.json`：`total_return=0.00432656`、`daily_sharpe=0.3941`、
+  `max_drawdown=-0.011104`、`final_equity=1004326.56`、`settlement_mode=settlement_mark`、
+  `scope=cumulative_checkpoint_history`；`equity.csv` 100 行，12/19 起 `margin_used=0`。
+- 新增 6 次 `fut_daily` 查询（`FU2412`、`FU2501`、`FU2502`、`FU2503`、`FU2504`、`FU2505`，
+  披露边界 `2401-01-02` 不含），合并后本地样本 16 个合约、242 个交易日。
+- 自写复算与平台核对：同规则重跑段 2 窗口，10 笔成交的日期/方向/手数/价格与回执**逐一相同**，
+  账户终值 1 004 326.57 vs 1 004 326.56（差 0.01 元，结算价盯市与舍入）。
+- 参数检验：z ∈ [0.3, 1.5]、hold ∈ [3,7]、stop ∈ [0, 4%]、size ∈ [0.10, 0.30]，
+  按虚拟年四个季度 + 三个窗口比较，并对每个取值做“去掉最佳单笔”的稳健性检验。
+
+**逻辑改动（不改开仓条件①、不放大杠杆）**
+1. `params.fees.receipt` 改为按合约覆盖 + 默认费率：`FU2501.SHF=5.0e-5`、`FU2503.SHF=1.0e-5`、
+   `default_rate=5e-5`（回执已观测两档中较高者）。`dynamic`（0.5‱ 统一、平今单列）与
+   `shadow`（5 元/手/边）两套对照口径保持不变，三口径仍共用同一批成交。
+2. `strategy.on_trade` 新增 `_pick_commission(event)`：事件带 `commission/fee/fees/commission_amount`
+   时以事件值为准（记为 `src=event`），否则用第 1 条的校准费率估算（`src=est`）；
+   `ledger.fee_src{event,estimate}`、`diag.fee_from_event/fee_estimated` 分别计数。
+   分批平仓/开仓时手续费按手数比例分摊。
+3. 新增 `ledger.fee_obs[sym] = {n,lots,notional,fee}` 与 `final_snapshot.fee_obs[*].implied_rate`：
+   按合约累计实测费用并反推隐含费率，用于后续段分解“按合约 / 按时间段”的费率歧义。
+4. 同合约反向信号只发一笔平仓单（`diag.reverse_close_only`），方向翻转交给下一交易日空仓分支；
+   不再发 `2*abs(q)` 的净单。自写复算全年仅触发 1 次（24001213），改为先平后开后 C 窗口净收益
+   +3 770 元（噪声量级），但去掉了未经平台验证的撮合路径。
+5. `signal.z_threshold` 1.1 → 0.9。理由：四个季度净收益全部改善（Q4 8 985 → 56 314），
+   A/B/S2/C 四个窗口同向改善（156 975→168 532、−20 016→35 429、4 327→43 717、164 844→246 554），
+   每笔往返均值 6 417 → 8 297 元、t 值 1.94 → 2.41；不取更优的 0.6~0.8，因为其优势主要来自
+   2400-10-08 单笔跳空（+90 900 元），去掉最佳单笔后差距收窄。
+
+**参数改动**：`params.schema` 3→4；`signal.z_threshold` 1.1→0.9（新增 `z_threshold_note`）；
+`fees.receipt` 由 `open_rate/close_rate=0` 改为 `default_rate/rates`（附回执来源说明）；
+其余参数保持轮次 2 取值。`strategy.SCHEMA` 同步为 4。
+
+**memory 兼容**：仍全部使用 `setdefault` 增量迁移，不重写既有字段。新增 `ledger.fee_obs`、
+`ledger.fee_src`，`ledger.totals[*]` 内新增 `fee_est`/`n_actual`，`diag` 内新增
+`fee_from_event`/`fee_estimated`/`reverse_close_only`，`fills[*]` 新增 `fr_est`/`src`。
+已有 `lots`/`totals`/`fills`/`realized_gross`/`order_log`/`order_seen`/`hold_age`/`roll`/`recon`
+保持原样；段 2 期末平仓、无挂单，无需持仓迁移；所有字段为有限 JSON（字符串/整数/浮点，无 NaN/Inf）。
+
+**验证状态**
+- 已执行：不带参数 `run_backtest` → `execution_verified=true`（仅证明三个执行文件可在平台运行，
+  不返回研究期收益指标）。
+- 已执行：自写研究回测完成 §5 逐笔对账（真实/动态/影子）、§6 三口径影响、§9 参数平台期与
+  稳健性检验，并与段 2 回执逐笔核对。
+- 未执行：正式段 3~7；平台研发期评分未披露。
+- 本轮唯一一次工具失败为自写研究脚本内部的键名笔误（`LOCAL_COMMAND_FAILED`），与执行文件无关，
+  已在同一脚本内修正后重跑，未改动策略代码。
+
+**后续计划**：段 3 先用 `orders.csv` 确认 10 笔委托是否仍全为 `filled` 且 `tif=gtc`；
+若出现 `rejected`/部分成交，优先查价格与 `limit_price`，不做无证据的反复调参。
+若 `trades.csv` 出现 `close_today_lots>0`，把 §5.2 的平今一列补成实测数据并复核平今费率；
+若 `fee_obs` 显示同合约跨月费率变化，则把 receipt 口径改为“事件优先 + 分合约分时段”。
+
+
+## 轮次 4（依据正式段 3 回执 + 新增 2401Q1 行情）
+
+**使用的已披露证据**
+- `reports/segment_3/`：`metrics.json`（`total_return=0.01166159`、`max_drawdown=-0.04037307`、
+  `daily_sharpe=0.37549`、`final_equity=1011661.59`、`settlement_mark`、
+  `scope=cumulative_checkpoint_history`）、`orders.csv`（23 笔历史委托 + 段内 14 笔，末笔
+  `ce16bfa0…` sell 24 FU2505 `status=new`）、`trades.csv`（23 笔成交，全部 `close_today_lots=0`）、
+  `equity.csv`（97 行，期末 `margin_used=75 360` 说明仍持空头 24 手）。
+- 新增 4 次 `fut_daily` 查询（`FU2502/FU2503/FU2504/FU2505` 至 `24010318`），合并后本地样本
+  16 个合约 / 290 个交易日；本轮无失败查询、无 `TIME_RANGE_EXCEEDED`。
+- 参考回测（自写，同一批公开行情、同一规则）与回执逐笔对齐：段 2+段 3 的 **23 笔成交日期、
+  合约、方向、手数、成交价全部相同**，期末权益 1 011 661.60 vs 平台 1 011 661.59（差 0.01 元）。
+
+**逻辑改动（均为“只降风险”或研究记账，不改开仓条件与杠杆）**
+1. 新增执行期库存守卫三条：
+   - `cancel_add_on`：撤销任何“在既有同向持仓上继续加仓”的未完成委托
+     （依据：段 3 末那笔与真实空头同向的 sell 24，若次日开盘成交会把空头翻到 48 手）；
+   - `pos_mismatch_skip`：平台显示空仓但账本仍记有净持仓时，当天不开新仓，先让 `_reconcile` 收敛；
+   - `excess_trim`：`|持仓| > sizing.max_lots(30)` 或明显大于当前风控手数
+     （`intend + max(2, 0.25×intend)`）时，只减不增地削回 `intend_lots`；同时 `_reconcile`
+     跳过超限标的，避免把意外翻倍“补记”成目标仓位。
+2. `fees.receipt` 由“按合约覆盖”改为“**默认 5.0‱ + 时段例外**”：`rates` 清空，
+   `exceptions=[{FU2503, 24001201~24001231, 1.0e-5}]`。依据：同一合约 `FU2503` 在 `240012`
+   四笔按 1.0‱、在 `240101/240102` 六笔按 5.0‱；段 3 的 13/13 笔成交与 5.0‱ 完全一致（差额 0.00）。
+   该改动只影响研究账本，不影响下单。
+3. `_receipt_rate/_fee_bundle/_book` 增加 `day` 参数以支持时段例外；`_size_lots` 增加
+   `quiet` 参数供守卫复用而不污染 `blocked_margin` 计数。
+4. `diag` 新增 `cancel_add_on` / `pos_mismatch_skip` / `excess_trim` 计数，
+   `mem.guard.trim` 记录最近一次削仓动作（`day/sym/qty`）。
+
+**参数改动**：`params.schema` 4→5（`strategy.SCHEMA=5`）；`signal.stop_pct` 0.025→0.030；
+`fees.receipt` 结构改为 `default_rate + rates + exceptions`；新增 `execution.guards` 说明块。
+其余参数（`z_threshold=0.9`、`max_hold_days=5`、`size_frac=0.15`、`max_lots=30`、
+`margin_ratio=0.2`、`max_margin_frac_of_cash=0.5`、`tif=GTC`、换月/到期规则）保持不变。
+
+**`stop_pct` 变更依据**：段 3 在 `24010124` 买入 20 手 FU2503（3635）后，`24010127` 收盘 3534
+（−2.78%）**未**触发止损，最终 `24010206` 平仓；用 `stop=3.0%` 的参考回测可复现 23/23 笔成交，
+`stop=2.5%` 会在 `24010205` 以 3503 提前止损（与回执不符）。四窗口对比：2400 全年 −0.9%、
+2401Q1 +38.7k、段1+2+3 窗口 +36.4k、全样本 +36.4k（夏普 2.045→2.299，2401Q1 回撤 −5.79%→−4.07%）。
+不追 `z=0.8`（全样本更优但 2400 超额仍主要由 `2400-10-08` 单笔跳空贡献）、不放大 `size_frac`。
+
+**memory 兼容**：全部用 `setdefault` 增量迁移，不重写既有字段。`ledger.totals[*]` 的四类统计、
+`ledger.lots`（跨段保留空头 24 手批次 `dir=-1,qty=24,px=3119,date=24010312`）、`ledger.fees_obs`、
+`ledger.fee_src`、`order_log`、`order_seen`、`hold_age`、`roll`、`recon` 均保持原结构；
+新增键 `guard`、`diag.cancel_add_on/pos_mismatch_skip/excess_trim`。所有字段为有限 JSON
+（静态校验无 NaN/Inf；`params.json` 同样通过有限性检查）。
+
+**验证状态**
+- 已执行：`strategy.py`/`backtest.py` 语法编译通过、`params.json` JSON 有限性检查通过（离线静态检查）。
+- 已执行：研究回测复现段 2+段 3 的 23 笔成交与期末权益；§5 逐笔费用对账、§6 三口径影响、
+  §9 参数四窗口与“去掉最佳单笔”稳健性检验。
+- 已执行：不带参数 `run_backtest`（结果见下方本轮交付说明）。
+- 未执行：正式段 4~7；平台研发期评分未披露。
+- 本轮一次工具失败为研究脚本残留的动态执行语句（被沙箱拒绝，`研究代码不能动态执行其他代码`），
+  已删除该行后重跑，未影响执行文件。
+
+**下一段观察重点**：① `2401-03-19` 开盘那笔遗留委托是否成交（若成交，`excess_trim` 应在
+第一个回调日把空头由 48 手削回约 24 手，`diag.excess_trim` 应为 1）；② `diag.cancel_add_on`
+是否在遗留委托未成交时触发；③ 是否出现首批“平今”成交（`close_today_lots>0`），以补齐
+§5.3 的平今空档；④ 若 `fees.receipt` 在 2401Q2 出现第三档费率，按月末边界登记新例外。
+
+
+
+**轮次 4 补充核验（守卫不干扰正常路径，未改执行文件）**
+- 沿“平台复现路径”（2400-08-08 起、段 1 不成交、段 2 z=1.1、段 3 z=0.9+stop=3.0%）带守卫重跑：
+  成交 23 笔、期末权益 1 011 661.60、费用 728.40，与回执一致；`cancel_add_on=0`、
+  `pos_mismatch_skip=0`、`excess_trim=0`（三条守卫均未触发）。
+- 沿全样本连续路径（24000102–24010318、z=0.9、stop=3.0%）带守卫重跑：成交 73 笔、
+  权益 1 253 053.82，三条守卫计数同样为 0。说明守卫只在库存不一致或持仓超限时生效。
+- 复现路径期末状态：未完成委托为 **buy 24 FU2505（平空）**、持仓 −24 手——与平台回执中
+  那笔 **sell 24** 的遗留委托方向相反，进一步支持 §8.2 的“平台持仓视图不一致”判断。
+
+
+
+## 轮次 5（依据正式段 4 回执 + 新增 2401-03-19~2401-06-02 已披露行情）
+
+**使用的已披露证据**
+- `reports/segment_4/`：`metrics.json`（`total_return=0.05110832`、`max_drawdown=-0.0480978648660269`、
+  `daily_sharpe=0.9550128640048514`、`final_equity=1051108.32`、`settlement_mark`、
+  `scope=cumulative_checkpoint_history`、`formal_segment=4`）、`equity.csv`（194 行，2400-08-08~2401-05-30，
+  段末 `cash=equity=1 051 108.32`、`margin_used=0`）、`orders.csv`（累计 47 行，段 1 的 12 笔 `expired`
+  历史行 + 之后 35 笔全 `filled`）、`trades.csv`（累计 36 笔成交，全部 `close_today_lots=0`）。
+- 新增 5 次 `fut_daily` 查询（`data/query_04_001`~`query_04_005`：`FU2505` 尾段、`FU2506`、`FU2507`、
+  `FU2508`、`FU2509`，均查询至 2401-06-02；`stage=4`、`visible_until=2401-06-02T23:59:59`）。
+  合并后本地样本 **20 个合约 / 339 个交易日（24000102~24010530）**；本轮 0 次失败查询、
+  0 次 `TIME_RANGE_EXCEEDED`。
+- 自写参考复算（同一批公开行情、同一规则、参数按段分段）：与回执 **26/36 笔逐笔相同**
+  （段 2 全部 10 笔、段 3 全部 13 笔、段 4 的 `2401-03-19/0321/0327` 三笔），
+  段 1/2/3 边界权益 1 000 000.00 / 1 004 326.57 / 1 011 661.60（平台 1 000 000.00 / 1 004 326.56 /
+  1 011 661.59，差 0.01 元）；唯一残差为 `2401-03-28/0331` 一笔 22 手往返（毛利 −1 540 元、手续费 71.00 元），
+  与期末权益差 1 610.98 元**完全对上**。
+
+**决定：保留信号与手数参数，改一条执行守卫的触发条件，补一条费率例外（研究记账）**
+
+1. **逻辑变更（执行层）**：`cancel_add_on` → **`cancel_over_cap`**。
+   - 依据：`segment_3/orders.csv` 与 `segment_4/orders.csv` 中 `ce16bfa0-ec93-426a-9ea2-c31a78000bd0`
+     **均为 `side=buy`、`position_effect=close`（平空 24 手）**，且 `segment_4/trades.csv` 的
+     `4aef9573d9cb420b8dc4b9074f068b65` 显示它于 `2401-03-19` 开盘 **3157 全部成交**。
+     轮次 4 据此写的“与真实持仓同向的未完成卖单、会把空头翻到 48 手”是**误读**（读错了字段），
+     该风险不存在。
+   - 改动：同向未完成委托只有在“会把该合约持仓推过硬上限 `sizing.max_lots`（30 手）”时才撤销，
+     计数改记 `diag.cancel_over_cap`；`cancel_add_on` 键保留为 0 以兼容旧 memory。
+     正常路径不触发（本轮复算与历史各段均为 0），风险方向仍是“先降风险”。
+2. **研究记账变更（不影响下单）**：`fees.receipt.exceptions` 增加 `(FU2507.SHF, 24010401~24010430, 1.0e-5)`。
+   - 依据：36 笔回执中 8 笔为 1.0‱，全部落在 `(FU2503, 240012)` 4 笔与 `(FU2507, 240104)` 4 笔；
+     同一月另一合约 `FU2505` 在 `240104` 仍为 5.0‱、同一合约 `FU2507` 在 `240105` 回到 5.0‱。
+   - 精度对照（真实合计 1 091.68 元）：默认 5.0‱ 估 1 330.66（+238.98，8/36 判错）；
+     仅按合约覆盖（轮次 4 口径）估 1 036.26（−55.42，10/36 判错）；(合约, 月) 例外表估 1 091.66
+     （−0.02，0/36 判错）；成交量分档（≥700 000 手→1.0‱）估 1 124.44（+32.76，7/36 判错）。
+3. **不调参**：`z_threshold=0.9`、`max_hold_days=5`、`stop_pct=3.0%`、`size_frac=0.15`、`max_lots=30`、
+   `max_margin_frac_of_cash=0.5`、`tif=GTC`、换月/到期/撤单规则全部保持。理由：段 4 是四段中收益与
+   夏普最好（+39 446.73 元、累计夏普 0.9550）、13/13 成交且零拒单的一段；参考复算在同参数下
+   26/36 笔逐笔一致、残差可完全分解；段 4 段内回撤低点仅 −3.40%，没有“止损过早触发”的迹象；
+   13 笔成交 / 7 个往返不足以支持再调阈值。
+4. **平今**：36/36 笔 `close_today_lots=0`，机会数 0（日线 + NextOpen 结构决定），继续列为无样本，
+   不设数值。
+
+**费用对账（本轮补齐，详见 RESEARCH §5）**
+- 累计 36 笔 / 834 手 / 成交额 26 613 260 元：真实 **1 091.68**、动态 5.0‱ **1 330.66**、
+  影子 5 元/手/边 **4 170.00**（高估 3.82 倍，每手每边实测 1.309 元）。
+- 只替换费率后：累计净收益 5.1108% → 动态 5.0869% → 影子 **4.8030%**；夏普 0.9575 → 0.9535 → **0.9029**；
+  最大回撤 −4.8098% → −4.8103% → **−4.9360%**（三条路径共用平台逐日权益，仅按成交日累计费率差额下调）。
+- 分类覆盖：`open` 18 笔/417 手（真实 544.06）、`close_yesterday` 18 笔/417 手（真实 547.62）、
+  `close_today` **0 笔（无样本）**、`close_unknown` 0 笔；36/36 笔有平台 `commission`。
+- 对账样例（含订单/成交 ID）见 RESEARCH §5.1：`ce16bfa0/4aef9573`（2401-03-19 平昨 37.88 vs 影子 120.00）、
+  `69519a2b/c8d4786e`（2401-04-10 开仓 7.04 vs 影子 130.00）、`0f298693/807e72ce`（2401-04-15 平昨）、
+  `09de8162/3f3992fa`（2401-04-24 开仓）、`c01b0386/8435b787`（2401-05-14 开仓 37.89 vs 影子 125.00）。
+
+**参数改动**：`params.schema` 5→6（`strategy.SCHEMA=6`）；`fees.receipt.exceptions` 增第 2 条
+（`FU2507` 240104，附 n/lots/notional/fee 与来源）；`execution.guards` 的 `cancel_add_on` 改名
+`cancel_over_cap` 并重写 `source`（记载误读更正与 `pos_mismatch_skip` 的段 4 证据）；
+`fees.dynamic/shadow` 与 `signal.stop_pct_note`/`z_threshold_note` 更新为 36 笔回执口径。
+其余参数数值一律不变。
+
+**memory 兼容**：仍全部 `setdefault` 增量迁移，不清空任何既有字段。`diag` 新增键 `cancel_over_cap`，
+旧键 `cancel_add_on` 保留（恒为 0）；`ledger.lots`（段 4 末已空仓）/`totals`（四类笔数、手数、成交额、
+三套费用、`n_actual`）/`fee_obs`（分合约隐含费率）/`fee_src`/`order_log`/`order_seen`/`hold_age`/
+`roll`/`recon`/`guard` 结构不变；所有字段为有限 JSON（`params.json` 已做有限性与 NaN/Infinity 检查）。
+段 4 末平台状态为空仓、无未完成委托，段 5 以纯现金开始，不需要额外持仓迁移。
+
+**验证状态**
+- 已执行：`strategy.py` 语法解析（`ast.parse`）通过、`params.json` JSON 解析与有限性检查通过；
+  `ctx.order` 7 处均带关键字 `side`，`ctx.cancel` 3 处，未引入 `numpy/pandas/Timestamp` 等非 JSON 结构。
+- 已执行：研究复算与逐笔对账（§5/§6），三口径权益路径与夏普/回撤对照。
+- 已执行：不带参数 `run_backtest`（本轮交付前，结果见下条回复说明）。
+- 未执行：正式段 5~7；平台研发期评分未披露。
+- 工具失败：本轮一次 `run_research` 因脚本内含 `exec(...)` 被沙箱拒绝
+  （“研究代码不能动态执行其他代码”），按提示改写为纯解析/分析脚本后重跑成功，未改动执行文件逻辑。
+
+**下一段观察重点**：① 段 5 首个交易日的首个委托是否仍按次日开盘价成交、`tif=gtc`；
+② `diag.cancel_over_cap` 是否出现（预期 0），`pos_mismatch_skip` 是否再次出现（若出现，配合回执
+“平仓成交当日无新开仓”计数）；③ 是否出现首批平今（`close_today_lots>0`），以补齐 §5.2 的平今空档；
+④ 费率是否出现第三档或新的 (合约, 月) 单元（如 `FU2507` 在 240106、`FU2509` 在 240105/240106），
+按月末边界登记新例外；⑤ 若段 5 出现“平仓当日未开新仓”，可继续累计 `pos_mismatch_skip` 的旁证。
+
+
+
+### 轮次 5 记录更正（同一轮内自查，未改动执行文件）
+
+- 上文“`orders.csv`（累计 47 行，段 1 的 12 笔 `expired` 历史行 + 之后 35 笔全 `filled`）”计数有误，
+  以 `reports/segment_4/orders.csv` 实际行数为准：**累计 48 行 = 段 1 的 12 笔 `expired` + 36 笔 `filled`**；
+  其中段 2 提交 10 笔、段 3 提交 14 笔、段 4 提交 **12 笔**，再加段 3 遗留的 `ce16bfa0`（在段 4 成交）
+  共 **36 笔成交 / 36 笔已完成委托**，与 `trades.csv` 的 36 笔一一对应。
+- 因此 RESEARCH §3 表中段 4 的“13 / 13”应读作“**段 4 内成交 13 笔（12 笔段内新委托 + 1 笔跨段委托）**”、
+  §8.1 的“段 4 的 13 笔委托全部 `filled`”同样指这 13 笔含跨段委托；段 3 的“14 / 13”为
+  “14 笔段内委托 / 13 笔段内成交”（`ce16bfa0` 段内未成交）。
+- 其余数值（36 笔成交、834 手、成交额 26 613 260 元、真实 1 091.68 元、影子 4 170.00 元、
+  三口径期末权益与夏普/回撤、复算 26/36 笔逐笔一致、残差 1 610.98 元分解）均已复核无误。
+

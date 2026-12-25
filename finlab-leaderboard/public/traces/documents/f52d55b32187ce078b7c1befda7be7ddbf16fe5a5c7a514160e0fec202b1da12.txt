@@ -1,0 +1,26 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发首版 · MINA-008 · 2398-08-10 前
+
+- 使用桥接 `stk_mins`/`1min` 获取 2398-01-04 至 2398-08-09 的可见分钟线，去重 34,945 根、145 个交易日；记录一次年份输入错误导致的 `TIME_RANGE_EXCEEDED` 和两次 `5min` 参数未冻结错误，均已修复为允许的 1min 分页。
+- 定义缺口为上一可见交易日最后完成分钟 close 与当日首根可用交易分钟 open 的比较；默认阈值 80 bp，10.5% 以上视为不可比/可能公司行为跳变并跳过，参考缺失只记录不交易。
+- 在同一行情、初始 1,000,000 CNY、100 股整手、佣金 0.03%/最低 5、卖出印花税 0.1%、T+1 和 50% 单笔权益风险上限下比较立即跟随与盘中二次突破。结果显示 80 bp 立即跟随扣费净收益 +4.09%、日收益年化 Sharpe 1.37、最大回撤 -2.08%，优于 15 分钟开盘区间突破对照；因此首版提交选择 `mode=immediate`，但保留 breakout 参数。
+- strategy.py 实现 schema 3 memory：保存 last_close、当日缺口锚点、有效缺口/候选/订单计数、最多 300 条 gap/order/fill 事件；段初或日初撤销挂单，隔夜持仓在下一交易日首根可用分钟发出 T+1 卖出，信号委托统一使用 DAY，并在下一分钟清理未成交/剩余买入。
+- 空启动兼容：若正式段 memory 无上一收盘，只做一次 best-effort 1min 查询寻找前一日收盘；失败保留错误码/request_id 且形成 missing_reference，不生成信号。已有账户现金、持仓、未完成订单和 JSON memory 可沿用，不重置。
+- backtest.py 保持 `finlab.sdk.launch("strategy.py","params.json")`；`run_backtest` 成功，execution_verified=true。正式七段结果尚未产生，后续每段结束时依据平台 orders/trades/metrics 回填 RESEARCH.md 的本轮核对。
+
+
+## 正式段 1 后维护 · MINA-008 · 段 2 前（虚拟时间 2398-10-24 之后）
+
+**决定：修改逻辑（同时调参），从段 2 起生效。使用的已披露证据：** `reports/segment_1/metrics.json`（累计检查点 −1.579%、Sharpe −1.879、回撤 −2.599%、期末 984,206.24）、`orders.csv`/`trades.csv` 的 6 笔订单与成交（含 ID 与 09:31→09:34 撮合时点）、新查询的段 1 分钟线（`data/query_01_001..004.json`，disclosure `[2398-01-04, 2398-10-25)`，46,513 根/193 日）。
+
+- **段 1 亏损归因**：3 笔入场（09-13 gap +1.258%、09-29 +1.156%、10-14 +0.970%）全部次日亏损；毛利 −13,444 + 费用 −2,350 = −15,794，与 −1.579% 对齐。亏损集中在"入场日隔夜回吐"，次日盘中仅再跌 16/8bp——说明 T+1 下出场时点无法救这类交易，只有入场筛选能改善。
+- **对照复算（同一 193 日、同初始 1,000,000、同成本与 50% 风险上限，逐分钟 NextOpen+T+1 回放）**：立即臂研发期 7/7 盈利但段 1 0/2 盈利（regime 依赖）；二次突破臂 5/5 盈利且段 1 因失效规则零入场。出场从"次日开盘"改为"首个可卖日 14:45"使每笔均值净利从 +15.4bp 提升到 +61～+123bp（阈值 80/100bp 下均如此）。旧配置回放段 1 −1.69% 对上平台 −1.579%，口径可信。
+- **逻辑修改**：`params.mode` 由 `immediate` 改为 `tiered` —— gap ≥ `immediate_tier=0.013` 立即跟随；`0.010 ≤ gap < 0.013` 等开盘区间（`opening_window_bars` 15→**5**）高点上破的二次突破，任一根已完成分钟收盘跌破上一可见收盘即判 `failed_gap` 并当日禁入；有效缺口下限 `gap_threshold` **0.008→0.010**（80–100bp 带研发期均值 −100bp）；出场 `signal_cutoff_time` 拆为 `breakout_cutoff_time=14:30` 与 `exit_time=14:45`，新增 `max_hold_days=2` 兜底（段边界/漏单时下一根分钟立即卖出）。保留 `immediate`/`breakout` 单臂开关以便继续同口径对照。
+- **选择依据（非峰值挑选）**：该配置对窗口 3/5/8/15、margin 0/0.001/0.003、信号截止 11:30～无 均给出 6 笔 0 亏、均值 +152～+188bp、回撤 −0.32%；消融显示去掉失效规则会引入段 1 亏损（165→134bp、回撤 −0.32%→−0.97%），阈值放宽回 80bp 则出现 3 笔亏损。合并 193 日：+11.27%、日收益年化 Sharpe 3.24、最大回撤 −0.32%；段 1 窗口重放为 0 笔入场。
+- **memory 兼容（schema 3 → 4）**：新增顶层 `position`（entry_day/entry_time/entry_px/qty/days_held/exit_placed_day）与 `stats.skipped_entry_no_quantity/urgent_exits/recovered_positions`；`initialize` 只补键不清空既有 `last_close/current/gap_records/order_events/fill_events/stats`，段 1 延续的账户态与订单历史保留；已修复空 memory 冷启动时 `memory["stats"]` 的 KeyError；持仓与 memory 不一致时以账户 `positions/available_positions` 为准重建（记 `recovered_positions`）。当前账户满现金、无持仓、无未成交订单，改动只影响后续决策。
+- **委托纪律修正**：买入余量撤单逻辑原先被"已持仓即返回"提前跳过，部分成交时可能残留买单；已改为在持仓检查之前统一撤销旧买单与无持仓卖单。同一天"先出场再入场"的日级模拟器缺陷已修正为逐分钟判定（03-17 那类信号在仍持仓时不再重复入场）。
+- **验证**：`run_backtest`（无参）通过，`execution_verified=true`；AST 静态检查通过（仅 `finlab.sdk`/`math`，回调同步，memory 全 JSON 原生、列表截断 300）；尝试在本地容器自驱执行提交策略被平台拒绝（"策略评估请使用 run_backtest/sweep"），故策略行为由等价自建模拟器 + 静态检查佐证。RESEARCH.md 已回填段 1 逐笔订单/成交 ID 核对、三层机会漏斗与执行障碍。
+

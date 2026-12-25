@@ -1,0 +1,29 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发轮次 1（首版交付）
+
+- 数据：stk_mins 1min，000001.SZ，已披露 [2398-01-04, 2398-08-10) 共 34,704 根/144 日。
+- 决策：采用分两步建仓为默认（params.two_step=true），一次建仓保留为对照开关。
+- 参数：lookback=20 日、retrace_bars=3、retrace_depth=0.6、no_pullback_bars=30、max_weight=0.5、stop=0.02、max_hold_days=10、last_entry=14:45。
+- 本地对照：一次建仓 -0.90%/MDD 4.09%；分两步 -1.16%/MDD 2.77%；信号仅 3–4 次完整入场。
+- 修复：BACKTEST_FAILED×2 —— 卖出改用 available_positions（T+1），EXITING 继续挂单；第三次验证通过。
+- memory：schema=1，新增字段 state/ref/plow/rbars/nopb/add_ok/entry_px/entry_day/used_day/planned/day_close/log，全部为 JSON 安全原生类型；跨段延续探测仓状态与追加资格。
+
+
+
+
+## 正式段1后维护（段间更新）
+
+- 段1结果：total_return -0.59% / MDD -1.43% / Sharpe -0.97 / final 994,086.13（2398-08-10~10-24）。
+- 订单复盘（reports/segment_1/orders.csv, trades.csv）：
+  - 09-13 buy 19,400 @12.75 为探测仓（ref=12.75，符合设计）；
+  - 09-15 buy 14,500 @12.97 经数量反推为误发的新探测仓而非二次加仓（应约 19,500）。根因：委托提交后数分钟账户快照未反映，pos=0+open=0 触发 FLAT 重置，丢失 ref/回踩计数与追加资格；
+  - 09-16 sell 33,900 @12.69 全平为止损退出；随后两笔同量卖单因 available 未扣减被 ENGINE_ORDER_REJECTED（未产生额外风险）。
+- 决定：**改逻辑（执行健壮性），不改信号参数**。新增 memory.inflight 台账（宽限 inflight_grace_min=10min）计入 open/pos/avail；FLAT 仅确认空仓入场、FLAT+持仓恢复 FULL；止损基准改 on_trade 累计加权成本；段初日收盘不足时每日一次 ctx.query 回填（backfill_days=60）。
+- params：新增 inflight_grace_min、backfill_days；其余参数与 two_step=true 不变。
+- memory：schema 1→2，新增 inflight/cost_qty/cost_val/epos/bf_day 字段均 setdefault 兼容，旧段 memory 可直接迁移；全为 JSON 安全类型。
+- 验证：修改后 run_backtest 通过（execution_verified）。
+

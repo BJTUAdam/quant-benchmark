@@ -1,0 +1,26 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮次 1（交付首版）
+
+- 新增策略 `strategy.py`：MA5/MA20 趋势过滤 + 每日固定价保护性限价买单（pullback=0.02, pos_frac=0.98, GTC）。
+- 实现本题恢复处置：每根 `on_bars` 先核对 `ctx.portfolio.open_orders` 与 memory 中 `prot_order_id`/`prot_price`，订单仍存在且价格意图一致则沿用（kept），意图价变动≥0.005 或订单失效才撤销重挂（cancel_stale/reissue）。该逻辑直接替代"恢复后无条件重建"方案，比较结论见 RESEARCH.md。
+- `params.json`：pullback=0.02, pos_frac=0.98, ma_fast=5, ma_slow=20。
+- `backtest.py` 保持 `finlab.sdk.launch("strategy.py","params.json")`。
+- memory 结构 schema=3：`day_closes`（≤80 条日收盘）、`prot_order_id`、`prot_price`、`order_log`（≤200 条）、`stats`、`last_day`，全部 JSON-safe；`initialize` 按 schema 迁移但不整体清空。
+- 本地研究（自研撮合，非平台评测）：净收益 +4.9%、年化 Sharpe 0.71、回撤 -4.6%、6 笔成交；恢复 A/B 在模拟段边界结果一致，B 少撤单且保留订单身份。
+- `run_backtest` 平台执行验证通过（execution_verified）。
+
+
+
+## 正式段 1 后维护（rev2 · schema 4）
+
+- 依据 reports/segment_1：total_return -1.685%、MDD -2.94%、Sharpe -2.06；orders.csv 出现 ~2 900 笔 `rejected/ENGINE_ORDER_REJECTED` 限价买单（79 500 @12.32，每分钟重发）。
+- 根因：旧版按委托限价核算购买力，但引擎按当前市价核验（市价 12.5~12.6 → 100.4 万 > 现金）→ 提交即拒；被拒订单不进 open_orders → matched=None 每分钟重发；且旧 on_order 无条件采纳任意事件 id 污染台账。
+- 修改 `strategy.py`：qty 按 `max(day_target, 当前close)` 核算；`issued_day` 限每日一次挂单、`reject_day` 当日拒后不重发；`pending` 门控 on_order 的 ID 采纳；清理重复静置买单。恢复核对（沿用 vs 重挂）主逻辑不变。
+- `params.json`：pos_frac 0.98→0.95（佣金/市价波动余量），pullback/ma 不变——信号层不按单段证据过拟合。
+- memory schema 3→4：新增 `issued_day`、`reject_day`、`pending`、`stats.rejected`；保留 day_closes/prot_order_id/prot_price/order_log/stats，setdefault 迁移不整体清空，JSON-safe。
+- 本地模拟（Jan–Sep8 披露范围，自研撮合）：-2.47%、Sharpe -1.92、MDD -5.5%，10 笔成交、20 次挂单、0 拒单，与段1实盘 -1.69% 口径一致；拒单风暴已消除。
+- 段1段边界无在途未完成委托，A/B 恢复方案在段1无可分差异；继续采用方案 B 并在 RESEARCH.md 关联真实订单 ID（7b92489c…、25281a16…）。
+

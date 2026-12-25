@@ -1,0 +1,12 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期首版（stage 0，披露至 2398-08-09）
+
+- 决策：分钟突破（30 分钟新高 +5bp、量 2.5× 中位）触发 GTC 限价买（信号收盘 +1 tick）；按合格分钟等待 wait_minutes=30，超时或价格跌破信号收盘 30bp 即撤单；撤单经 open_orders 确认后允许新意图。
+- 依据：自写回测显示 W≥20 完成率 98%+，过早撤单损失正 markout 仓位；突破位失效条件过敏，改用 30bp 缓冲。
+- memory：schema=2，新增 pend（订单台账，跨段继承 wait/remain/oid）、pos_cost、entry_min、buf（当日 bar 窗口）、obs；JSON 安全，旧版本迁移在 initialize 完成。
+- 参数：order_pct=0.3、hold_minutes=120、stop_bp=80、cutoff=14:30。
+- 状态：`run_backtest` 验证可执行；七段指标待正式段产生。
+

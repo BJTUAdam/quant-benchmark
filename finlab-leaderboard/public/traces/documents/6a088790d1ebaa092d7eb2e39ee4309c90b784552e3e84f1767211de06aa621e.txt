@@ -1,0 +1,13 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版（段0，无正式段）
+- 新建策略：下沿买入 → 回归事件（60 分钟时限）→ 成败记账 → 连续3次失败暂停新增并冷却480分钟。
+- 依据：研发期数据（2398-02-15 ~ 2398-08-09，120 交易日，28920 分钟条）对照实验显示暂停冷却较照常重试减少 25 次重复失败、回撤缩小 0.26pct、净收益改善 0.23pct。
+- memory 结构（schema=1）：closes / bar_i / last_now / event_active / event_start_i / pending_exit / consec_fail / cooldown_until_i / stats，全部 JSON 可序列化，跨段延续兼容。
+- 持仓以 ctx.portfolio 为准，memory 不镜像仓位；T+1 由 available_positions 控制卖出；NextOpen 下单，tif=DAY。
+- 对照开关：`params.pause_enabled`（true=暂停冷却，false=照常重试）。
+- 本次改动文件：strategy.py（新建策略主体）、params.json（6 参数）、RESEARCH.md（研究记录）。
+

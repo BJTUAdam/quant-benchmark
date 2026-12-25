@@ -1,0 +1,766 @@
+{
+  "id": "no-memory",
+  "label": "无记忆",
+  "runs": [
+    {
+      "task": "t01",
+      "runId": "devin-workv2-t01-no-memory",
+      "audit": "passed",
+      "return": -0.07050761249999982,
+      "drawdown": -0.19422807668190878,
+      "sharpe": -0.39794372244046566,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.26786548133541255,
+      "equity": 929492.3875000002,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 28,
+          "seconds": 387.702
+        },
+        {
+          "segment": 2,
+          "return": -0.030783769079999912,
+          "drawdown": -0.04584664885213796,
+          "reads": 0,
+          "writes": 0,
+          "calls": 18,
+          "seconds": 347.067
+        },
+        {
+          "segment": 3,
+          "return": 0.12518678376000003,
+          "drawdown": -0.04584664885213796,
+          "reads": 0,
+          "writes": 0,
+          "calls": 11,
+          "seconds": 122.386
+        },
+        {
+          "segment": 4,
+          "return": 0.09181973645999997,
+          "drawdown": -0.05350737585892762,
+          "reads": 0,
+          "writes": 0,
+          "calls": 9,
+          "seconds": 152.262
+        },
+        {
+          "segment": 5,
+          "return": 0.06475462305000024,
+          "drawdown": -0.07696997628522506,
+          "reads": 0,
+          "writes": 0,
+          "calls": 22,
+          "seconds": 163.902
+        },
+        {
+          "segment": 6,
+          "return": 0.003323721629999943,
+          "drawdown": -0.14060082071801505,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 179.357
+        },
+        {
+          "segment": 7,
+          "return": -0.07050761249999982,
+          "drawdown": -0.19422807668190878,
+          "reads": 0,
+          "writes": 0,
+          "calls": 28,
+          "seconds": 355.822
+        }
+      ]
+    },
+    {
+      "task": "t02",
+      "runId": "devin-workv2-t02-no-memory",
+      "audit": "passed",
+      "return": 0.05707319903999997,
+      "drawdown": -0.1978077801314252,
+      "sharpe": 0.28590177615041584,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.14028466979541276,
+      "equity": 1057073.1990399999,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.007739600959999926,
+          "drawdown": -0.07062954989436399,
+          "reads": 0,
+          "writes": 0,
+          "calls": 30,
+          "seconds": 610.979
+        },
+        {
+          "segment": 2,
+          "return": 0.029700399039999992,
+          "drawdown": -0.10097189649623906,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 767.489
+        },
+        {
+          "segment": 3,
+          "return": 0.16843639903999996,
+          "drawdown": -0.10097189649623906,
+          "reads": 0,
+          "writes": 0,
+          "calls": 41,
+          "seconds": 1368.981
+        },
+        {
+          "segment": 4,
+          "return": 0.06402039904000012,
+          "drawdown": -0.13713458279768787,
+          "reads": 0,
+          "writes": 0,
+          "calls": 16,
+          "seconds": 398.826
+        },
+        {
+          "segment": 5,
+          "return": 0.09459639904000006,
+          "drawdown": -0.13713458279768787,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 243.04
+        },
+        {
+          "segment": 6,
+          "return": 0.06470679903999987,
+          "drawdown": -0.16407233540874666,
+          "reads": 0,
+          "writes": 0,
+          "calls": 19,
+          "seconds": 204.181
+        },
+        {
+          "segment": 7,
+          "return": 0.05707319903999997,
+          "drawdown": -0.1978077801314252,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 207.283
+        }
+      ]
+    },
+    {
+      "task": "t03",
+      "runId": "devin-workv2-t03-no-memory",
+      "audit": "passed",
+      "return": 0.03705253811999998,
+      "drawdown": -0.05531265586162648,
+      "sharpe": 0.3593006835486299,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.16030533071541275,
+      "equity": 1037052.5381199999,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.0,
+          "drawdown": 0.0,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 455.268
+        },
+        {
+          "segment": 2,
+          "return": -0.004112459760000076,
+          "drawdown": -0.0234719261342341,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 140.072
+        },
+        {
+          "segment": 3,
+          "return": -0.011450666880000182,
+          "drawdown": -0.05531265586162659,
+          "reads": 0,
+          "writes": 0,
+          "calls": 18,
+          "seconds": 343.08
+        },
+        {
+          "segment": 4,
+          "return": -0.011450666880000182,
+          "drawdown": -0.05531265586162648,
+          "reads": 0,
+          "writes": 0,
+          "calls": 17,
+          "seconds": 292.442
+        },
+        {
+          "segment": 5,
+          "return": -0.011450666880000182,
+          "drawdown": -0.05531265586162648,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 133.34
+        },
+        {
+          "segment": 6,
+          "return": 0.03705253811999998,
+          "drawdown": -0.05531265586162648,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 167.429
+        },
+        {
+          "segment": 7,
+          "return": 0.03705253811999998,
+          "drawdown": -0.05531265586162648,
+          "reads": 0,
+          "writes": 0,
+          "calls": 12,
+          "seconds": 108.974
+        }
+      ]
+    },
+    {
+      "task": "t04",
+      "runId": "devin-workv2-t04-no-memory",
+      "audit": "passed",
+      "return": 0.02931864523000005,
+      "drawdown": -0.030847470526739307,
+      "sharpe": 0.4197800037315396,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.16803922360541268,
+      "equity": 1029318.64523,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.00342825645,
+          "drawdown": -0.011219804709142633,
+          "reads": 0,
+          "writes": 0,
+          "calls": 53,
+          "seconds": 830.369
+        },
+        {
+          "segment": 2,
+          "return": 0.0389451111400001,
+          "drawdown": -0.029238451336805027,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 375.355
+        },
+        {
+          "segment": 3,
+          "return": 0.02910390266999996,
+          "drawdown": -0.029238451336805027,
+          "reads": 0,
+          "writes": 0,
+          "calls": 25,
+          "seconds": 790.972
+        },
+        {
+          "segment": 4,
+          "return": 0.02910390266999996,
+          "drawdown": -0.029238451336805027,
+          "reads": 0,
+          "writes": 0,
+          "calls": 27,
+          "seconds": 562.985
+        },
+        {
+          "segment": 5,
+          "return": 0.02910390266999996,
+          "drawdown": -0.029238451336805027,
+          "reads": 0,
+          "writes": 0,
+          "calls": 44,
+          "seconds": 340.801
+        },
+        {
+          "segment": 6,
+          "return": 0.03475052123000011,
+          "drawdown": -0.029238451336805027,
+          "reads": 0,
+          "writes": 0,
+          "calls": 17,
+          "seconds": 141.633
+        },
+        {
+          "segment": 7,
+          "return": 0.02931864523000005,
+          "drawdown": -0.030847470526739307,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 161.505
+        }
+      ]
+    },
+    {
+      "task": "t05",
+      "runId": "devin-workv2-t05-no-memory",
+      "audit": "passed",
+      "return": -0.007125025559999942,
+      "drawdown": -0.19887515581509685,
+      "sharpe": 0.05407699191398491,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.20448289439541267,
+      "equity": 992874.97444,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.03970424855999999,
+          "drawdown": -0.09920413434026354,
+          "reads": 0,
+          "writes": 0,
+          "calls": 21,
+          "seconds": 353.219
+        },
+        {
+          "segment": 2,
+          "return": -0.03006824856000001,
+          "drawdown": -0.10296831663211381,
+          "reads": 0,
+          "writes": 0,
+          "calls": 12,
+          "seconds": 288.779
+        },
+        {
+          "segment": 3,
+          "return": 0.1428700514400001,
+          "drawdown": -0.10296831663211381,
+          "reads": 0,
+          "writes": 0,
+          "calls": 20,
+          "seconds": 378.563
+        },
+        {
+          "segment": 4,
+          "return": 0.06453605143999996,
+          "drawdown": -0.10296831663211381,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 138.988
+        },
+        {
+          "segment": 5,
+          "return": 0.11148975143999995,
+          "drawdown": -0.10296831663211381,
+          "reads": 0,
+          "writes": 0,
+          "calls": 20,
+          "seconds": 593.572
+        },
+        {
+          "segment": 6,
+          "return": 0.02579915144,
+          "drawdown": -0.14869316444717762,
+          "reads": 0,
+          "writes": 0,
+          "calls": 19,
+          "seconds": 694.729
+        },
+        {
+          "segment": 7,
+          "return": -0.007125025559999942,
+          "drawdown": -0.19887515581509685,
+          "reads": 0,
+          "writes": 0,
+          "calls": 28,
+          "seconds": 858.263
+        }
+      ]
+    },
+    {
+      "task": "t06",
+      "runId": "devin-workv2-t06-no-memory",
+      "audit": "passed",
+      "return": -0.1417612503600002,
+      "drawdown": -0.16320962500383962,
+      "sharpe": -1.5992577919187616,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.33911911919541293,
+      "equity": 858238.7496399998,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.0013723735499998613,
+          "drawdown": -0.019552122830155727,
+          "reads": 0,
+          "writes": 0,
+          "calls": 32,
+          "seconds": 335.518
+        },
+        {
+          "segment": 2,
+          "return": -0.004765723989999859,
+          "drawdown": -0.033861218954176486,
+          "reads": 0,
+          "writes": 0,
+          "calls": 47,
+          "seconds": 686.831
+        },
+        {
+          "segment": 3,
+          "return": -0.0067000723400000295,
+          "drawdown": -0.033861218954176486,
+          "reads": 0,
+          "writes": 0,
+          "calls": 14,
+          "seconds": 259.773
+        },
+        {
+          "segment": 4,
+          "return": -0.05615969729000014,
+          "drawdown": -0.0733420579710995,
+          "reads": 0,
+          "writes": 0,
+          "calls": 21,
+          "seconds": 184.009
+        },
+        {
+          "segment": 5,
+          "return": -0.059200322700000085,
+          "drawdown": -0.08186452392233712,
+          "reads": 0,
+          "writes": 0,
+          "calls": 17,
+          "seconds": 265.96
+        },
+        {
+          "segment": 6,
+          "return": -0.11280368578000022,
+          "drawdown": -0.13461223010530365,
+          "reads": 0,
+          "writes": 0,
+          "calls": 26,
+          "seconds": 194.896
+        },
+        {
+          "segment": 7,
+          "return": -0.1417612503600002,
+          "drawdown": -0.16320962500383962,
+          "reads": 0,
+          "writes": 0,
+          "calls": 24,
+          "seconds": 227.111
+        }
+      ]
+    },
+    {
+      "task": "t07",
+      "runId": "devin-workv2-t07-no-memory",
+      "audit": "passed",
+      "return": -0.09567910545000002,
+      "drawdown": -0.12437664734965626,
+      "sharpe": -1.034899728944893,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.29303697428541275,
+      "equity": 904320.89455,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.06252679153999996,
+          "drawdown": -0.07753806925938378,
+          "reads": 0,
+          "writes": 0,
+          "calls": 47,
+          "seconds": 1015.251
+        },
+        {
+          "segment": 2,
+          "return": -0.05735843753000003,
+          "drawdown": -0.08039157357439564,
+          "reads": 0,
+          "writes": 0,
+          "calls": 29,
+          "seconds": 717.552
+        },
+        {
+          "segment": 3,
+          "return": -0.039530728490000056,
+          "drawdown": -0.08039157357439564,
+          "reads": 0,
+          "writes": 0,
+          "calls": 22,
+          "seconds": 1038.524
+        },
+        {
+          "segment": 4,
+          "return": -0.05452485514999994,
+          "drawdown": -0.08039157357439564,
+          "reads": 0,
+          "writes": 0,
+          "calls": 23,
+          "seconds": 974.259
+        },
+        {
+          "segment": 5,
+          "return": -0.06753758078999994,
+          "drawdown": -0.08246862331082416,
+          "reads": 0,
+          "writes": 0,
+          "calls": 24,
+          "seconds": 928.724
+        },
+        {
+          "segment": 6,
+          "return": -0.09505893730000003,
+          "drawdown": -0.12437664734965626,
+          "reads": 0,
+          "writes": 0,
+          "calls": 17,
+          "seconds": 1215.109
+        },
+        {
+          "segment": 7,
+          "return": -0.09567910545000002,
+          "drawdown": -0.12437664734965626,
+          "reads": 0,
+          "writes": 0,
+          "calls": 31,
+          "seconds": 1576.677
+        }
+      ]
+    },
+    {
+      "task": "t08",
+      "runId": "devin-workv2-t08-no-memory",
+      "audit": "passed",
+      "return": -0.04436855238999993,
+      "drawdown": -0.16560617427465585,
+      "sharpe": -0.17315146440375404,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.24172642122541266,
+      "equity": 955631.44761,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.033924871690000025,
+          "drawdown": -0.0749434905448626,
+          "reads": 0,
+          "writes": 0,
+          "calls": 16,
+          "seconds": 180.597
+        },
+        {
+          "segment": 2,
+          "return": -0.03744067168999998,
+          "drawdown": -0.08761260527337889,
+          "reads": 0,
+          "writes": 0,
+          "calls": 24,
+          "seconds": 918.511
+        },
+        {
+          "segment": 3,
+          "return": 0.09878452830999995,
+          "drawdown": -0.08761260527337889,
+          "reads": 0,
+          "writes": 0,
+          "calls": 13,
+          "seconds": 238.489
+        },
+        {
+          "segment": 4,
+          "return": 0.03431282831000004,
+          "drawdown": -0.08761260527337889,
+          "reads": 0,
+          "writes": 0,
+          "calls": 8,
+          "seconds": 47.115
+        },
+        {
+          "segment": 5,
+          "return": 0.057507028309999875,
+          "drawdown": -0.08761260527337889,
+          "reads": 0,
+          "writes": 0,
+          "calls": 20,
+          "seconds": 180.406
+        },
+        {
+          "segment": 6,
+          "return": -0.007572544349999877,
+          "drawdown": -0.13264339828558847,
+          "reads": 0,
+          "writes": 0,
+          "calls": 11,
+          "seconds": 86.798
+        },
+        {
+          "segment": 7,
+          "return": -0.04436855238999993,
+          "drawdown": -0.16560617427465585,
+          "reads": 0,
+          "writes": 0,
+          "calls": 16,
+          "seconds": 1175.725
+        }
+      ]
+    },
+    {
+      "task": "q08",
+      "runId": "devin-workv2-q08-no-memory",
+      "audit": "passed",
+      "return": -0.017182477899999826,
+      "drawdown": -0.17512910308385599,
+      "sharpe": 0.101060550448614,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.21454034673541256,
+      "equity": 982817.5221000002,
+      "stages": [
+        {
+          "segment": 1,
+          "return": 0.06813158384000007,
+          "drawdown": -0.17512910308385599,
+          "reads": 0,
+          "writes": 0,
+          "calls": 33,
+          "seconds": 363.392
+        },
+        {
+          "segment": 2,
+          "return": 0.06813158384000007,
+          "drawdown": -0.17512910308385599,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 301.777
+        },
+        {
+          "segment": 3,
+          "return": 0.06813158384000007,
+          "drawdown": -0.17512910308385599,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 166.27
+        },
+        {
+          "segment": 4,
+          "return": 0.06813158384000007,
+          "drawdown": -0.17512910308385599,
+          "reads": 0,
+          "writes": 0,
+          "calls": 17,
+          "seconds": 147.748
+        },
+        {
+          "segment": 5,
+          "return": 0.06813158384000007,
+          "drawdown": -0.17512910308385599,
+          "reads": 0,
+          "writes": 0,
+          "calls": 22,
+          "seconds": 310.131
+        },
+        {
+          "segment": 6,
+          "return": 0.06813158384000007,
+          "drawdown": -0.17512910308385599,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 257.603
+        },
+        {
+          "segment": 7,
+          "return": -0.017182477899999826,
+          "drawdown": -0.17512910308385599,
+          "reads": 0,
+          "writes": 0,
+          "calls": 27,
+          "seconds": 675.974
+        }
+      ]
+    },
+    {
+      "task": "q09",
+      "runId": "devin-workv2-q09-no-memory",
+      "audit": "passed",
+      "return": -0.0792708269400001,
+      "drawdown": -0.1417748993372291,
+      "sharpe": -0.35831097322308453,
+      "benchmarkReturn": 0.19735786883541273,
+      "excessReturn": -0.2766286957754128,
+      "equity": 920729.17306,
+      "stages": [
+        {
+          "segment": 1,
+          "return": -0.13664370972000006,
+          "drawdown": -0.13981974491489857,
+          "reads": 0,
+          "writes": 0,
+          "calls": 60,
+          "seconds": 617.868
+        },
+        {
+          "segment": 2,
+          "return": -0.13860608314,
+          "drawdown": -0.1417748993372291,
+          "reads": 0,
+          "writes": 0,
+          "calls": 34,
+          "seconds": 393.037
+        },
+        {
+          "segment": 3,
+          "return": -0.04971725952000006,
+          "drawdown": -0.1417748993372291,
+          "reads": 0,
+          "writes": 0,
+          "calls": 16,
+          "seconds": 224.888
+        },
+        {
+          "segment": 4,
+          "return": -0.04971725952000006,
+          "drawdown": -0.1417748993372291,
+          "reads": 0,
+          "writes": 0,
+          "calls": 12,
+          "seconds": 163.388
+        },
+        {
+          "segment": 5,
+          "return": -0.04971725952000006,
+          "drawdown": -0.1417748993372291,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 183.554
+        },
+        {
+          "segment": 6,
+          "return": -0.04971725952000006,
+          "drawdown": -0.1417748993372291,
+          "reads": 0,
+          "writes": 0,
+          "calls": 15,
+          "seconds": 150.768
+        },
+        {
+          "segment": 7,
+          "return": -0.0792708269400001,
+          "drawdown": -0.1417748993372291,
+          "reads": 0,
+          "writes": 0,
+          "calls": 22,
+          "seconds": 312.91
+        }
+      ]
+    }
+  ]
+}

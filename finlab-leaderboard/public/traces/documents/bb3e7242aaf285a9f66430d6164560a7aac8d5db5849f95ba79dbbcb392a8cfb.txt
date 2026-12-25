@@ -1,0 +1,18 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期 · 首版（虚拟日 ≤2400-08-07 已披露数据）
+
+- 新增策略：同月 FU/LU 价差对，滚动 OLS 残差 + MAD 标准化 z 与 corr20
+  识别关系失效；失效后暂停新开仓并按 50% 减旧敞口，恢复分两种模式
+  （threshold/stable），默认 stable(5 个有效观测日)。
+- 依据已披露数据完成对照：stable 恢复在 2400-05~07 的失效窗口中避免
+  假恢复追入，净收益 −7.8% 优于 threshold −9.4%（本地回测口径）。
+- 执行约束：每对各1手起步、LU 手数按 |beta| 取整、腿差≤2 手、保证金
+  预估含 5% 缓冲、单腿未对冲残余全局停开、到期前 20 日移仓停开。
+- memory schema=1：history/pairs/delist/last_events 均为有限 JSON；
+  到期日表由 runtime_profile 内置 + 每日 fut_basic(list_date=today) 补充。
+- 已执行一次不带参数的 run_backtest，平台确认提交可执行。
+

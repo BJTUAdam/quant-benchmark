@@ -1,0 +1,185 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1（研发期首版，正式段尚未执行）
+
+**数据取数（研究侧）**
+- `ft_mins` 仅 `freq=1min` 冻结；`freq=15min` → `PARAMETER_NOT_FROZEN`，改为 1 分钟分块取数。
+- `fut_basic` → `FINLAB_PARAMETER_NOT_REPLAYABLE`，停止调用，合约与到期日改用绑定的
+  `runtime_profile.json`，并固化进 `params.json`。
+- 越界：`end_date=2400-08-08 15:00` → `TIME_RANGE_EXCEEDED`；全部请求收敛到 `≤ 2400-08-07 15:00`。
+- 成功查询 18 次，落盘 `data/query_*.json`（FU2409 32,513 行 / FU2411 18,286 行 / FU2407 8,630 行）。
+
+**逻辑（`strategy.py`）**
+- 新增：流动性排名选腿（上一完整日成交量前二、距到期 ≥15 天，缺失时按到期日最近两腿）。
+- 新增：分时段（16 个 15 分钟桶）dW=S(t)−S(t−15) 参考分布，仅并入过去完整交易日样本，
+  样本不足依次退化到池化、再到 `fallback_sd`。
+- 新增：STRESS 暂停新增（`perm_new`）与降旧敞口（`perm_reduce`）两个独立权限；
+  硬/软两级减仓；|z|≤1.0 连续 10 个时点解除；恢复准入受保证金上限约束。
+- 新增：目标驱动的逐腿执行、残余腿补齐、超时旧单撤销、14:50 强制归零。
+- 新增：`initialize` 跨段对账（真实持仓/未完成委托 vs 记忆目标）与 `memory.recon` 记录。
+
+**修复（执行不过的原因）**
+- 自建委托台账会把已失效的 order id 拿去 `ctx.cancel`，导致整轮 `FINLAB_BACKTEST_FAILED`。
+  改为以 `ctx.portfolio["open_orders"]` 为唯一事实源，只撤销快照里仍活动的订单，并加入
+  3 个回调的"发送守卫"防止重复下单；`initialize` 里对历史行情的预热查询已移除
+  （窗口参考完全由增量行情累积，避免回调超时与越界）。
+- 二分定位过程：最小空仓策略通过 → 关闭下单通过 → 打开下单失败 → 定位到撤单/台账来源。
+  修复后 `run_backtest` 通过（`execution_verified=true`）。
+
+**参数（`params.json`）**
+- `W=15`、`z_entry=2.0`、`z_exit=0.5`、`hold_max_min=60`、`min_hold_bars=5`、`max_lots=40`、
+  `margin_cap=0.6`；`z_stress=3.0`、`z_release=1.0`、`release_min=10`、`persist_min=30`；
+  `z_reduce=5.0`、`z_flatten=8.0`、`stop_yuan=10`、`stop_hard=14`、`reduce_frac=0.34`；
+  执行 `participation=0.1`、`stale_bars=15`、`eod_flatten_hm=14:50`。
+- 依据：研发期 67 日对照（2400-05-06–08-07，平台零费用口径）
+  A 臂 +3.47%/夏普 2.83/MDD 1.69%，B 臂 +3.66%/夏普 2.99/MDD 1.68%，
+  差异在噪声内；`perm_reduce` 采用保守阈值后仅 10 次减仓 + 1 次清仓。
+- `min_hold_bars=5` 为研发期选择（换手降 8%、成本敏感性改善），已在 `RESEARCH.md` 5.2 标注
+  存在过拟合风险。
+
+**状态/记忆兼容**
+- `memory.schema = 3`。所有键用 `setdefault` 补齐，不清空上一段状态；
+  旧段若存在更早字段直接保留。数值一律 Python `int/float`，日期为字符串，
+  事件表上限 24 条、委托年龄表只保留当前活动委托，保证有限 JSON。
+
+**待办（下一段）**
+- 正式段 1 披露后：用 `memory.recon` / `memory.diag` / `memory.events` 与 `orders.csv`、
+  `trades.csv` 的订单/成交 ID 对账，并把 7 段累计净收益、年化夏普、最大回撤回填 `RESEARCH.md` 第 8 节。
+- 若出现价差单边趋势化（扩张后不回复），优先关闭 `perm_reduce` 并下调 `max_lots`。
+
+
+## 轮次 2（正式段 1 反馈后：改执行层 + 改选腿层 + 调参）
+
+**用的已披露证据**
+- `reports/segment_1/`：`metrics.json`（扣费净收益 −36.54%、最大回撤 −44.29%、夏普 −2.59、期末 634,553.54）、
+  `equity.csv`（48 个交易日，10-08 起连续下挫）、`orders.csv`（3,435 张委托，3,382 张 0 成交撤销，
+  绝大多数存活 1 分钟）、`trades.csv`（53 笔成交，手续费合计 2,036 元 → 费用非零）。
+- 用 `trades.csv` 回放逐日收盘持仓并做损益分解：48 个交易日里 **45 天收盘两腿同向**，
+  价差部分损益 ≈0，净方向暴露 ≈−438,600 元 → 段 1 的崩塌由"未对冲的同向双开 + 跨日持有"解释。
+- 数据可见边界前移到 `2400-10-24`（不含），新增 8 次 `ft_mins` 查询落盘 `data/query_01_001…008`
+  （FU2411/FU2501 覆盖 08-08 – 10-23，FU2409 08 月，FU2503 10 月）。
+  证据：FU2411−FU2501 价差 09-30 的 +48 → 10-23 的 +450，同期 FU2411 日成交 30 万手 → 2 万手；
+  FU2409 08-26 起分钟数 69/43/41，日内价差 127→221 → 交割月解耦，"同时段同步变化"的回复性不成立。
+
+**决定：保留信号、改执行、改选腿、降规模**
+- 信号与两个独立权限（`perm_new` / `perm_reduce`）保留；阈值未动（`z_entry=2.0`、`z_stress=3.0`、
+  `z_release=1.0`、`z_reduce=5.0`、`z_flatten=8.0`、`stop_yuan=10`、`stop_hard=14`）。
+- 执行层（`strategy.py` 重写 `_live_orders/_sync` 等）：
+  - 删除 `r["side"] == "buy"` 形式的比较（旧版据此把自己的在途单判为反向单并撤销，
+    形成"发出→下一回调撤销→再发"循环）；方向改以本地台账 `memory.sent` / `memory.ord` 为准，
+    平台快照只用于剩余手数；只撤"陈旧（>6 回调）"或"方向与目标相反"的在途单。
+  - 两腿等量成对下单 `step=min(|Δ前腿|,|Δ次腿|)`；单腿只允许"补齐已授权目标且另一腿已到位"
+    或"降低敞口"，任何单腿不得扩大方向暴露。
+  - 裸腿处置：补腿委托在途时计时延后；连续 8 个时点无补腿委托或补腿尝试 ≥3 次仍未配对 → 整体归零。
+  - 非当前价差腿的遗留持仓按降低敞口方向单独平掉。
+  - `on_bars` 不再因"某腿缺 bar"提前 return：持仓管理、EOD 归零、裸腿处置照常执行。
+  - `z_entry` 在代码里夹到 `min(z_entry, z_stress−0.25)`（旧参数 `z_entry=z_stress=3.0` 时永远无法开仓）。
+- 选腿：`roll_min_dte_days` 15 → **30**；新增第二腿流动性门槛 `liquidity_floor_lots=20000`、
+  `rel_liquidity=0.10`；不满足就当日**不交易**（保持空仓），不退回到更差的腿。
+- 规模：`max_lots` 40 → **20**；`margin_cap` 0.6 → **0.5**；新增 `risk.dd_stop=0.10`
+  （权益相对峰值回撤 ≥10% 时手数减半）。
+- 执行参数：`stale_bars` 15 → 6；`eod_flatten_hm` 14:50 → **14:45**；`max_order_lots=20`；
+  新增 `hedge_tol_lots=1`、`naked_timeout_bars=8`、`hedge_max_tries=3`。
+
+**研发期对照（隔离环境自算，区间 2400-08-08 – 10-23，含 4e-5/腿/边手续费）**
+- 同一区间、执行对冲正确时：A 臂 +0.40%/夏普 1.34/回撤 −0.73%，B 臂 −0.01%/−0.02/−0.83%，
+  dte45 +0.64%/2.66/−0.29%，`W=30` −0.13%；**全部是噪声量级，回撤 ≤1.5%** →
+  段 1 的 −44% 回撤不能由价差逻辑解释，故不因这一段在 A/B 之间二选一，保留 B 的尾部刹车。
+- 只成交一条腿的压力测试（`leg_fail` = 0/0.10/0.25/0.40）：回撤保持 −0.8% ~ −1.0%，
+  裸腿分别 0/27/98/185 分钟、补腿下单 0/13/41/77 次、超时归零 0/0/0/4 次 →
+  裸腿被补齐或归零，不再演变成跨日方向敞口。
+- 匹配的剔除：`z_entry=2.5` 指标更好但开仓数从 153 掉到 53，样本太少，不采用。
+
+**状态/记忆兼容**
+- `memory.schema` 3 → **4**；新增 `ord`（在途委托台账）、`sent`（本次发出方向）、
+  `naked_since`、`hedge_tries`、`equity_peak`；删除旧版 `age`、`guard`。
+- 所有键仍用 `setdefault` 补齐，不清空上一段状态；数值一律 `int/float`，日期为字符串，
+  事件表上限 24 条，委托台账只保留仍在途的委托 → 记忆保持有限 JSON。
+- 跨段起点：段 1 结束时两腿各 −40 手（净空 80 手，保证金约 32 万）。`initialize` 用真实持仓
+  对账把目标压到"已对冲手数 = 0"，随后以成对降价单（每轮 ≤20 手/腿）退出；
+  退出完成前 `naked > tol` 会 block 新开仓。
+
+**验证**
+- 修改 `strategy.py` / `params.json` 后执行了不带参数的 `run_backtest`：
+  `execution_verified = true`（不代表收益最优）。
+- 未推进正式段、未扩大数据权限；后续段若继续披露，按同一口径复核 DTE 门槛与手数。
+
+**待办（下一段）**
+- 段 2 披露后用 `memory.recon` / `memory.diag`（`naked_bars`、`hedge_fill`、`naked_unwind`、
+  `cancel_stale`、`cancel_flip`）与 `orders.csv`/`trades.csv` 对账，
+  并在 `RESEARCH.md` 第 8 节把"应做/实际发生"的核对从段 1 记录改为段 2 记录。
+- 若段 2 出现连续"扩张—不回吐"，优先 `max_lots` 降档与关闭 `perm_reduce`，不放宽 `z_entry`。
+
+
+
+## 轮次 3（正式段 2 反馈后：保留风控结构，收紧准入 + 降低换手）
+
+**用的已披露证据**
+- `reports/segment_2/metrics.json`：累计 `total_return=-36.00%`、`max_drawdown=-44.29%`、
+  `daily_sharpe=-1.79`、`final_equity=639,994.35`、`settlement_mode=settlement_mark`、
+  `scope=cumulative_checkpoint_history`、`formal_segment=2`。
+  按段末权益算：段 2 单独 **+0.857%**（634,553.54 → 639,994.35），段内夏普 **+2.50**，
+  段内回撤 **−0.221%**；累计回撤没有创新低。
+- `reports/segment_2/orders.csv` / `trades.csv`：委托 394 张、成交 382 张（96.9%）、撤销 12 张；
+  逐笔成交 448 笔，手续费 2,439.19 元；每日 18:00 结算 `margin_used=0`（无跨日裸腿）。
+  → 第 2 版的执行修复（委托台账方向、成对下单、裸腿处置）**确认生效**。
+- 段 2 起点遗留：段 1 末两腿各 −40 手，10-24 09:04–09:13 由 8 笔 `close_yesterday` 全部平掉，
+  当日结算保证金 0 → 跨段对账与"遗留敞口按降低敞口方向处置"路径验证通过。
+- 段 2 的执行瑕疵：12-02 10:03 一条腿成交 20 手、另一条腿分 2+9+9 手成交，
+  出现 18 手分钟级裸腿（2 分钟内补齐）；12-05 出现"分步平仓 + 撤单"组合。
+- 本轮新增 `ft_mins` 查询 6 次（`data/query_02_001…006`，全部 `code=0`），
+  覆盖 FU2501/FU2503/FU2505 的 2400-10-24 – 12-30，`meta.visible_until=2400-12-30T23:59:59`。
+  缺失记录：FU2501 12-25/12-26 仅 53/71 根分钟（日成交 339 手）、12-11 起日成交约 2 万手。
+
+**判断（不改风控，不改信号定义）**
+- 段 2 的问题从"执行错乱"变为"换手太多、单笔期望太薄"：448 笔成交换 2,439 元手续费，
+  而段内净收益只有 5,441 元（费用≈30% 毛利）。前瞻统计（同 dW 定义、分桶取过去完整交易日样本）
+  显示回复性只在 1–2σ 稳定，2–3σ 已不稳（一对 +0.49/t=3.29，另一对 −0.91/t=−1.95），
+  ≥3σ 方向不一致 → 维持 `z_stress=3.0` 暂停新增，`perm_reduce` 阈值不动。
+
+**逻辑改动（`strategy.py`）**
+- 新开仓准入三道门：①两腿无未配对裸腿；②非当前价差腿的残余持仓 <0.5 手；
+  ③不在"补腿失败强制归零"后的 `cooldown_bars=15` 冷却期内。
+  `diag` 新增 `blocks_naked / blocks_resid / blocks_cooldown` 分开记账。
+- 换腿（front/next 改变）只在两条旧腿**实际持仓都为 0** 时生效
+  （`selection.switch_requires_flat=true`），避免把残余敞口留给下一对价差。
+- 其余执行逻辑（本地委托台账方向、成对下单、单腿只补腿或降敞口、超时归零、遗留腿清理、
+  14:45 归零）保持不变。
+
+**参数（`params.json`）**
+- `entry.z_entry` 2.0 → **2.5**；`entry.z_exit` 0.5 → **0.25**；`entry.min_hold_bars` 5 → **15**；
+  `entry.hold_max_min` 60 → **120**。
+- 新增 `execution.cooldown_bars=15`、`selection.switch_requires_flat=true`。
+- 不变：`window_min=15`、`z_stress=3.0`、`z_release=1.0`、`release_min=10`、`persist_min=30`、
+  `z_reduce=5.0`、`z_flatten=8.0`、`stop_yuan=10`、`stop_hard=14`、`reduce_frac=0.34`、
+  `max_lots=20`、`margin_cap=0.5`、`dd_stop=0.10`、`roll_min_dte_days=30`、
+  `liquidity_floor_lots=20000`、`rel_liquidity=0.10`、`participation=0.1`、`stale_bars=6`。
+- 依据（两窗口同口径自算，4e-5/腿/边手续费）：NEW（10-24 – 12-30）−0.40% → **+0.11%**、
+  夏普 −1.78 → **0.60**、手续费 13.6k → 5.3k；OLD（08-08 – 10-23）+0.12% → **+0.17%**。
+  `max_lots=40` 在两窗口都变差（NEW −1.01%），`W=20/30` 两窗口方向相反 → 均不采用。
+
+**状态/记忆兼容**
+- `memory.schema` 4 → **5**。新增键 `cooldown_until`（冷却截止 bar，默认 -1），
+  并在 `_reconcile` 修正目标时一并复位；其余键仍用 `setdefault` 补齐，不清空上一段状态；
+  继续清理第 1 版遗留键 `age`、`guard`。数值一律 `int/float`，日期为字符串，
+  事件表上限 24 条，委托台账只保留仍在途的委托 → 记忆保持有限 JSON。
+- 段 2 段末持仓/订单为全平、`margin_used=0`，段 3 起点预计不需要 `recon_fix`；
+  若平台仍返回遗留持仓，`initialize` 对账 + 冷却 + 准入三道门会先降敞口、再允许新开仓。
+
+**验证**
+- 修改 `strategy.py` / `params.json` 后执行了不带参数的 `run_backtest`：
+  `execution_verified = true`（只证明可运行，不代表收益最优）。
+- 未推进正式段、未扩大数据权限；所有查询都在 `≤ 2400-12-30 15:00` 的已披露范围内。
+
+**待办（段 3）**
+- 用 `diag.blocks_naked/blocks_resid/blocks_cooldown` 与 `reports/segment_3/orders.csv` 核对
+  "准入三道门"是否按预期拦住新开仓；复核 `cooldown_bars=15` 是否过长。
+- 若 `perm_reduce` 继续只贡献成本，下一轮关闭它；若交割月价差继续出现，同口径对照
+  `roll_min_dte_days=35–40`。
+

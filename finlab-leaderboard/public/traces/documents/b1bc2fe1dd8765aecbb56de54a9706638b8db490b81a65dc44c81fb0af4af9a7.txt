@@ -1,0 +1,29 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发首版（stage 0，可见至 2400-08-07）
+
+- 新建可执行策略：FU2411.SHF / LU2411.INE 价差 z 分数组合（entry 1.2 / exit 0.4 / stop 3.0，lookback 20，1 手/组）。
+- 核心交付——单腿缺失暂停逻辑：腿状态 VOLUME/ZERO_VOL/MISSING（缺行用 fut_daily 当日复核区分 MISSING 与 ZERO_VOL）；资格 CONFIRMED/ZERO_VOLUME/UNKNOWN；非 CONFIRMED 预先暂停新增，confidence 模式连续 2 个 CONFIRMED 日恢复（wait 模式参数可切换，本地对照两方案交易序列一致）。
+- 分腿成交处置：登记 unhedged_since/残余手数（≤1 手），暂停新增 3 日后撤单并平回残余；pending 5 日零成交撤单。
+- 换月：距 FU 到期 ≤7 日标记，双腿平后移至下一月代码，重置 leg/spread 历史。
+- 资金闸门：预估两腿保证金占用 ≤ cash×0.5 才提交。
+- memory（schema 1，JSON 安全）：fu/lu 合约、leg_last、eligibility、conf_streak/wait_left、direction、pending、unhedged_since、spread_hist、paused_days、rolling/note；initialize 仅 setdefault，兼容后续段承接。
+- 数据事实：fut_basic 查询报 PARAMETER_NOT_REPLAYABLE 弃用；start_date 早于披露起点触发 TIME_RANGE_EXCEEDED，已改只传 end_date。
+- 本地仿真：145 日暂停 35 日（全部 LU MISSING→UNKNOWN 预先暂停）、3 笔交易、净 −0.23%；样本内无 ZERO_VOL/分腿成交实例。
+- run_backtest：通过（execution_verified）。
+
+
+
+## 段1 复核与调参（stage 1 末，可见至 2400-10-23）
+
+- 段1 正式结果：return −0.375%、MaxDD −0.49%、Sharpe −3.33、final 996,247.73；4 组开平+期末 1 组 dir=−1 持仓延续。
+- 证据核对：段1 两腿 48 日全部 VOLUME，MISSING/ZERO_VOL=0，暂停逻辑未触发；组合两腿同bar同价撮合，无新开仓单腿事件；09-30 委托的平仓组 FU 10-08/LU 10-09 先后成交（分腿平仓，非开仓敞口）。
+- 决策：**调参不改逻辑**。entry_z 1.2→2.0、lookback 20→30；本地全样本对照该组合最优（−0.15%/−0.35%/−0.52 vs 原 −0.72%/−0.76%/−2.44，同范围同资金同成本假设），段1 窗口亦优于原参数。理由是价差趋势漂移下过滤弱极值、稳健化 z 估计；价差均值回归仍弱，预期仅减亏。
+- 未变：暂停/资格判定、confidence 恢复（conf_days=2）、分腿成交 unhedged 处置（wait 3 日）、pending_ttl=5、换月 roll_days=7、资金闸门 0.5、combo_qty=1。
+- memory：schema 1 不变，initialize 仅 setdefault，承接段1 末 fu/lu=FU2411/LU2411、direction=−1、spread_hist、leg_last、eligibility 等状态；持仓与未完成订单由平台延续，不在 memory 中重建。
+- 数据：补拉 fut_daily FU2411/LU2411 至 2400-10-23（data/query_01_001/002.json）；无越界、无权限缺口。
+- 下一步风险：FU2411/LU2411 到期 2400-10-31，段2 初 roll 标记将触发，平仓后切换 FU2412/LU2412（合约表已含）。
+

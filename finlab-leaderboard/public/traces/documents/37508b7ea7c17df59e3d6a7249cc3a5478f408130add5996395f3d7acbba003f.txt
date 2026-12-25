@@ -1,0 +1,55 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1（研发期首版，虚拟时间基准 2400-01-02 → 2400-08-07）
+
+**决定**：提交首版可运行策略 —— INE SC 近远月日历价差（空近月/多远月）+ 到期风险退出，持有期用“期限自适应”。
+
+**使用到的已披露证据**（均来自 `[2400-01-02, 2400-08-08)`）：
+- fut_daily 逐合约 11 个 SC 合约（SC2402…SC2412）的 open/close/vol/oi；披露区间与 `visible_until` 由回执确认。
+- 期限曲线：`min_rem_cal=12` 下 145/145 个交易日可构造，backwardation 占 80.0%，斜率中位数 −0.0788 元/桶/天。
+- 同对内前向 ΔS 均值为负（5/10/15 交易日：−1.00/−1.38/−3.04 元/桶）⇒ 近月向现货下收敛，支持“空近月/多远月”。
+- 近月剩余 < ~10 自然日成交骤降（如 1,425 手）⇒ 候选门槛取 12 自然日。
+- SC2408 数据止于 2400-07-29 而后缺报 ⇒ 编码“到期 roll + 连续 2 日缺报强制平仓”。
+
+**逻辑**：新增 `strategy.py` 状态机（flat/opening/holding/closing/flatten）：
+slope=(P_far−P_near)/到期自然日差；`slope ≤ −0.03` 开“空近月/多远月”2 手/腿；
+退出=换月(roll)/到期后备(≤8 自然日)/持有目标/收敛(|S|≤0.3|S₀|)/止损(10 元/桶)/缺报；
+`run_backtest` 回执 `execution_verified=true`。
+
+**参数**：`hold_mode=adaptive`（`max(3, min(15, round(rem_cal×5/7)−6))`）、`min_rem_cal=12`、
+`force_exit_cal=8`、`entry_slope=0.03`、`converge_frac=0.3`、`stop_cny=10`、
+`lots_per_leg=2`、`margin_budget_frac=0.55`、`stale_days=1`、`tif=DAY`、`query_fallback=true`。
+
+**对照（研发期，同区间/资金/成本/风险上限）**：adaptive H15 = uniform H15 = +5.08%（夏普 1.73，回撤 −3.04%，13 组）；
+uniform H10 +4.56%；adaptive H20 +3.48%；32 组参数邻域中位 +4.49%、全为正。
+已披露敏感性：`min_rem_cal=15` 时同窗口 −0.16%。
+
+**memory 兼容**：`schema=3`（`initialize` 用 `setdefault` 迁移，不清空旧 state）；
+新增键 `td_count/state/pair/sent/last_seen/last_fill/fills/events/last_day/curve/diag/orders_seen`，
+全部为有限 JSON（数值 float/int、缺失用 None、列表长度上限 30–60）；旧段 memory 无需转换字段即可继续。
+
+**已知限制**：研发期 `run_backtest` 不返回 orders.csv/trades.csv，故第 7 节逐腿成交为本研究自建账本，
+无法引用平台订单/成交 ID；正式段回执到达后再补 ID 复核与七段连续指标。
+
+**未改动**：`backtest.py` 保持 `finlab.sdk.launch("strategy.py", "params.json")` 模板。
+
+
+
+### 轮次 1 补充（同一研发段内的执行健壮性修改，均在正式段运行前完成）
+
+1. **换月判定口径**（`strategy.py`）：`roll` 改为**只按到期顺序**判定（`min_rem_cal` 内到期最短的两个合约），
+   不再用“当日有成交”的候选列表判定。依据：已披露数据里远月偶有零/极小成交日
+   （如 SC2412 多日成交 1–10 手，SC2411 剩 30+ 日时仅 34 手），若以成交量过滤判定换月，
+   会产生虚假 roll 与来回手续费。开仓选对仍要求当日有成交（流动性要求不变）。
+2. **成交量字段缺失的降级**：若切片中所有合约成交量都为 0/缺失，则不再要求 `volume>0`，
+   只用剩余到期日筛选，避免整段不交易；有成交量数据时仍严格过滤。
+3. **有限回退查询**：当候选不足 2 个时，用 `ctx.query("fut_daily", trade_date=当日)` 做**一次**
+   当日查询补价；失败则计入 `diag.query_error` 并当日停开（不把接口错误当信号）。
+   目的：在 `ctx.bars` 切片稀疏时仍能构曲线，同时不突破 20 秒单回调限制。
+4. 以上 1–3 修改后重新执行 `run_backtest`，回执 `execution_verified=true`（共 3 次验证，最近一次为修改后）。
+
+**memory 影响**：新增 `diag.query_error` / `diag.query_ok` 计数键（`setdefault` 迁移），其余结构不变，
+`schema` 仍为 3，可直接沿用前段 memory。
+

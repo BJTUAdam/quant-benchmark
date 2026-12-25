@@ -1,0 +1,132 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 第 1 轮 · 研发期首版（正式段尚未开始）
+
+**做了什么**
+
+* 读取 `TASK.md` / `DATA_API.md` / `SUBMISSION.md` / `bridge_contract.json` / `runtime_profile.json`，
+  确认范围：`000001.SZ` 现货多头 + 现金，1min，NextOpen 撮合，佣金 3bp（最低 5 元）、
+  卖出印花税 10bp、无过户费与滑点、T+1（`sellable_after_days=1`）、初始资金 1,000,000。
+* 数据可见性：`start_date=2398-01-03` 的请求返回 `TIME_RANGE_EXCEEDED`，据回执把窗口改到
+  `[2398-01-04, 2398-08-10)`，`visible_until=2398-08-09T23:59:59`。`freq=5min` 返回
+  `PARAMETER_NOT_FROZEN`，全部改用 1min。分页 `limit=2000`，越界与分页错误均按错误码修正，未绕过。
+* 研究：在 2398-06-06→08-09（47 个交易日）上检验日内低吸网格（144 组，中位数 −11.63%）
+  与“高点卖/回落买”日内循环（扣 16bp 往返费用后期望在 −0.22%…+0.13% 摆动），
+  未发现可靠日内 alpha；同窗口买入持有 −11.72%。
+* 决策：策略不做高频投机，改为「风险受控核心多头（趋势 up 0.60 / down 0.30 敞口）
+  + 规则化保护委托 + GTC 限价回补」，把重点放在题目要求的恢复处置。
+* 首版 `strategy.py` 实现方案 C（核对原订单身份）：恢复回调先核对平台订单 ID、状态、累计成交、
+  剩余量与实际可卖数量；有效且有保护需要则沿用原 id；空仓遗留、越量、止损、重定价先撤销；
+  需要时按新意图重发并在台账 `parent` 保留与原保护需求的对应；台账中平台已不列出的委托
+  标记 `closed_at_recovery`。下单前用本地队列占名额（5 根未获平台 id 则老化释放），
+  每个回调维护已撤单号集合，避免重复撤单/重复下单。回调内不查询行情。
+* 研发期对照：同边界同持仓同成本下比较 A（无条件重建）/ B（撤销后重建）/ C（核对身份），
+  3 种边界间隔（5/7/14 交易日）各跑一遍；净收益三者相同，差异体现在重复单（A：2–4 笔，
+  5d 间隔有 1 笔重复成交）、保护缺口（B）与 0 重复/0 遗留（C）。明细见 `RESEARCH.md` 第 5–6 节。
+* `run_backtest` 执行验证通过（两次，最后一次在 `strategy.py`、`params.json` 最终版本之后）。
+
+**参数（`params.json`）**：`up_exposure 0.60`、`down_exposure 0.30`、`protect_tp 0.012`、
+`entry_dip 0.005`、`entry_cancel 0.05`、`stop_loss 0.04`、`exit_slip 0.015`、`topup_min 0.20`、
+`ma_fast 5`、`ma_slow 20`、`decision_start 09:35`、`decision_end 14:56`。
+
+**memory 兼容**：`schema = 2`。本轮为首版，`initialize` 只用 `setdefault` 补齐字段
+（`runs`、`closes`、`ledger`、`queue`、`events`、`stats`、`day`、`ref_close`、`target_shares`、
+`stop_day`、`last_close`、`seq`、`day_done`、`topup_day`、`cxl`），不清空任何已有状态；
+未完成订单台账跨段延续。后续若改结构，按 `schema` 迁移，不覆盖 `ctx.memory`。
+
+**已知局限**：样本 47 个交易日、单标的、下行走势，没有独立留出段；研发期部分成交未触发
+（委托量远低于分钟成交量参与上限），该代码路径只在参考撮合器中被验证；正式段三项指标待披露。
+
+**下一轮计划**：正式段逐段披露后，若某段边界上出现“部分成交 + 剩余量”或“可卖数量小于持仓”的
+实际在途保护委托，优先核对平台回执 id 与 `memory["events"]` 记录是否一致；不一致先修执行文件，
+一致则沿用本版参数。
+
+
+### 第 1 轮补充（同一轮内的加固与最终验证）
+
+* **`on_order` 身份补登记**：订单可能在进入 `open_orders` 快照之前就已成交或撤销。
+  `on_order` 现在在台账缺该 id 时，按数量在登记队列中做**唯一**匹配后补登记
+  （`pid`/`purpose`/`limit`/`parent` 一并落账），避免短命委托在台账里丢失。
+  持仓与订单状态仍以 `ctx.portfolio` 为准，补登记只影响台账可审计性，不改变下单决策。
+* **重复下单保护**：登记队列（未获平台 id 的委托）占用“同方向最多一笔”的名额，
+  `_sync` 在存在未绑定同向委托时不再下单；队列项 5 根未获 id 自动老化释放（`queue_ttl_bars`）。
+* **止损日语义**：`stop_day` 只维护离场委托，不再挂保护性止盈单；当日撤掉全部买入委托。
+* 执行验证：`run_backtest` 共 **3 次通过**，最后一次在 `on_order` 补登记改动之后
+  （`RESEARCH.md` §8 表格中的“已通过（2 次）”以本条为准，最终状态为 3 次）。
+* 研究记录与参数未变：净收益 −2.04%、日收益年化夏普 −3.60、最大回撤 −2.30%（研发窗口 47 个交易日），
+  恢复对照 A/B/C 结论不变（见 `RESEARCH.md` §5–§6）。
+
+
+
+## 第 2 轮 · 正式段 1 回执复盘后的修复与调参
+
+**使用的已披露证据**：`reports/segment_1/metrics.json`（`total_return −4.5871%`、
+`max_drawdown −7.7247%`、`daily_sharpe −2.3722`、`final_equity 954,128.99`）、
+`orders.csv`（9,423 笔：撤销 9,375 / 拒单 38 / 成交 10；卖 8,298、买 1,125；9,049 笔存活 1 分钟）、
+`trades.csv`（10 笔成交全在 13:02/13:58/14:01）、`equity.csv`；以及新披露的
+`[2398-08-10, 2398-10-24]` 分钟数据（stage 1，`disclosure_range.stop = 2398-10-25`）。
+
+**逻辑修改**
+
+1. `_side()`：旧实现 `str(side).lower().startswith("s")` 把平台枚举式 `side` 一律判成买，
+   导致 8,298 笔卖单被当成买单处理。改为「含 `sell` 才算卖、含 `buy` 才算买」，
+   并以台账 `purpose` 兜底；仍无法判定则计 `stats.unknown_side` 并在下一回调撤销重建。
+2. 买入分支自撤：旧式 `deficit = tgt − pos − rem_buy` 后又用 `deficit < lot` 撤单，
+   委托恰好覆盖缺口时会撤销自己的在场委托。改为用 `need = tgt − pos` 判断，
+   只在「越量（`rem_buy > need + 1 手`）」或「缺口 ≥20% 未覆盖且当日未补过」时撤单重发。
+3. 新增“目标减仓即离场”：`pos − target_shares ≥ 1 手` 时撤销保护卖单并发一笔可成交减仓委托
+   （`limit = close × (1 − exit_slip)`，`purpose = cut_exit`）；仍有效的 cut 委托沿用原身份，
+   只有剩余量与需要量相差 ≥1 手才重发。
+4. 新下单截止 `place_cutoff = 14:55`（段 1 有 38 笔 `ENGINE_ORDER_REJECTED` 集中在 14:56）；
+   `decision_end` 仍为 14:56，尾盘竞价只观察。
+5. `_recover` 先绑定身份再核对：卖单分 `reuse / cancel_no_avail / cancel_oversize`，
+   买单在 `rem × limit_price > cash` 时撤销；台账中平台已不列出的委托记 `closed_at_recovery`
+   并计入 `stats.terminated`；每次恢复写入 `memory["events"]`（会话、日、收盘、持仓、可卖、
+   在场委托快照、处置动作）。
+6. `_bind` 改为「同向 + 数量」优先匹配队列项，避免把卖单绑到买单的队列项上。
+
+**参数修改（`params.json`）**
+
+| 参数 | 旧 | 新 | 依据 |
+|---|---|---|---|
+| `down_exposure` | 0.30 | 0.10 | W2 参考撮合器：0.30 → −3.4%、0.10 → −2.1%（均含减仓离场）；0.05 更好但属噪声，取整档避免过拟合 |
+| `stop_loss` | 0.04 | 0.03 | W2/W1 均改善 |
+| `exit_slip` | 0.015 | 0.03 | 止损/减仓委托需下一根开盘必成交；压深只保证成交，不改变成交价 |
+| `buy_topup_min` | – | 0.20 | 买入缺口大比例未覆盖时每日最多补一次 |
+| `place_cutoff` | – | "14:55" | 针对 38 笔尾盘拒单 |
+| 其余 | 不变 | 不变 | `protect_tp 0.012`、`entry_dip 0.005`、`entry_cancel 0.05`、`topup_min 0.20`、`cash_buffer 0.99`、`ma_fast/slow 5/20` |
+
+**效果（自建参考撮合器，非平台评测）**
+
+* 委托数 9,423 笔（段 1 实测）→ 每窗口约 40 笔，撤销约 13 笔/窗口。
+* W2：仅修缺陷 −8.3%（回撤 −10.6%）→ 修缺陷 + 减仓离场 −2.1%（回撤 −3.0%）。
+* 恢复对照（每 7 日一次边界）：A/B/C 净收益相同；A 多挂 5 笔重复卖单、其中 2 笔成交；
+  B 造成 6 根分钟线保护缺口；C 沿用 3 笔原单、0 重复、0 缺口、0 遗留。
+* 段 1 未出现“跨段在途委托”（委托均在 1 分钟内被自己撤销），机会数与原因记入 `RESEARCH.md` §8.1。
+
+**memory 兼容**
+
+* `schema` 2 → 3，只做增量迁移：`initialize` 全部 `setdefault`，新增 `buy_topup_day`、
+  `regime_up` 与 `stats` 的 `cut_exits / unknown_side / blocked_place`；既有
+  `closes / ledger / queue / events / stats / day / ref_close / target_shares / stop_day /
+  last_close / seq / day_done / topup_day / cxl` 全部保留，不清空、不重写。
+* 旧台账 `purpose`（`protect / entry / stop_exit / adopted_unknown`）解释不变；恢复时按
+  `pid / 剩余量 / 可卖数量` 重新核对；旧的 `closed / cancel_sent` 状态不会被重新激活。
+* 队列 ≤8、台账 ≤40、事件 ≤24、收盘价 ≤40，全部为有限 JSON；无 NaN/Infinity/set/DataFrame。
+* 段 1 结束时账户持仓 0、现金 954,128.99、无 active 委托；若平台仍列出旧委托，
+  `_recover` 会先核对再决定沿用或撤销。
+
+**验证**：`run_backtest`（无参数）通过 1 次，在 `strategy.py`、`params.json` 最终版本之后。
+未执行项：沙箱禁止动态执行 `strategy.py` 本体（`LOCAL_COMMAND_FAILED`），
+改用同规则重实现做数值验证，已在 `RESEARCH.md` §10 标注。
+
+**下一轮计划**：段 2 回执披露后核对 `memory["events"]` 的恢复记录与平台
+`orders.csv`/`trades.csv` 是否一致（重点看 `reuse` 的委托 ID 是否真的跨段存活）；
+若平台 `side` 字段实际值与判断不同，以平台实际值为准修正 `_side()`。
+

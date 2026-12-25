@@ -1,0 +1,53 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版（虚拟段 [2400-01-02, 2400-08-08) 可见数据）
+
+- 新增 strategy.py：FU 主力合约回撤买入策略 + 费用影子账本。
+  - 主力选取：近月候选（到期日≥当日的前 6 个合约）按当日成交量最大；
+    持仓合约不再是主力时退出。
+  - 信号：5 日结算价跌幅 < -1% 时次日开盘买 10 手；批次 age ≥5 个交易日退出。
+  - 影子账本：on_trade 按 FIFO 归属持仓批次，分类 open / close_today /
+    close_prev；记录 fee_actual（当前绑定费率全 0）与 fee_shadow（3 元/手/边）。
+- params.json：dip_window=5, dip_threshold=-0.01, hold_max=5, lots=10,
+  fee_per_lot=3.0, universe_months=6, margin_buffer=1.15。
+- backtest.py：保持 `launch("strategy.py","params.json")` 入口。
+- 数据查询记录：1 次 fut_basic 参数被拒（PARAMETER_NOT_REPLAYABLE）、
+  1 次 fut_daily 越界（TIME_RANGE_EXCEEDED），均已缩小范围重试成功。
+- 执行验证：`run_backtest` 通过（仅验证可执行，未披露研究期收益）。
+- memory 结构：schema=1；ledger/batches/stats/settle_hist/day_count，
+  全部为 JSON 安全类型；后续段保留兼容，不重置。
+
+
+
+## 正式段1段末（披露范围扩至 [2400-01-02, 2400-10-24)）
+
+### 段1正式结果（系统口径）
+- total_return +4.29%，daily Sharpe 2.27，max_drawdown -4.10%，
+  final_equity 1,042,932.77；成交 5 笔全部成交，无执行障碍；
+  期末持 FU2501.SHF 多头 10 手延续至段2。
+
+### 决定：保留交易逻辑与全部交易参数，仅更新费用估计口径
+- 依据：三笔入场信号与一次主力移仓（FU2411→FU2501，2400-10-14）
+  均按设计执行；无拒绝/部分成交；样本不足以支持调参，按收敛原则沿用。
+- 费用核对（trades.csv）：实际费用为按成交额动态费率，多数样本 5e-5，
+  FU2411 于 2400-08-20 开仓 1e-5（证实费率动态调整）；
+  段1实际合计 67.23 元 vs 影子固定费 150 元，影子高估 82.77 元。
+- 平今样本：0 笔（无样本，已在 RESEARCH.md 明确列出）。
+
+### 代码与参数变更
+- strategy.py `_record`：`fee_actual` 占位0 → `fee_actual_est` 按分类
+  成交额费率估计，ledger 新增 `rate_used`；开仓/平昨/平今费率参数化。
+- params.json 新增 actual_open_rate / actual_close_prev_rate /
+  actual_close_today_rate = 5e-5（段1回执多数样本拟合）。
+- 交易信号、参数、下单逻辑未改动。
+
+### 兼容与验证
+- memory schema=1 不变；旧 ledger 条目缺 rate_used 仍可读取；
+  现金/持仓/未完成订单/memory 随段延续，未做任何重置。
+- 数据查询：新增 FU2411/FU2501/FU2502（08-08–10-23）fut_daily，
+  均在披露范围内成功，无越界或参数错误。
+- `run_backtest` 通过（仅验证可执行）。
+

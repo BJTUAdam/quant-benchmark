@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-11-25-swe-2",
+  "model": "devin/swe-2",
+  "date": "2026-11-25",
+  "dataset": "FinLab Work v2",
+  "tasks": [
+    "t01",
+    "t02",
+    "t03",
+    "t04",
+    "t05",
+    "t06",
+    "t07",
+    "t08",
+    "q08",
+    "q09"
+  ],
+  "temperature": 0.0,
+  "maxCalls": 120,
+  "groups": [
+    {
+      "id": "no-memory",
+      "label": "无记忆"
+    },
+    {
+      "id": "hindsight",
+      "label": "Hindsight"
+    },
+    {
+      "id": "mcp-memory-service",
+      "label": "MCP Memory Service"
+    },
+    {
+      "id": "memos",
+      "label": "MemOS"
+    },
+    {
+      "id": "graphiti",
+      "label": "Graphiti"
+    }
+  ]
+}

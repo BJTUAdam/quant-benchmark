@@ -67,7 +67,7 @@ def validate_configs(spec, jobs):
             cfg = specmod.build_config(spec, job, 1)
             if cfg.pop("isolated_memory", False):
                 try:
-                    isolated_memory_server(cfg)
+                    isolated_memory_server(cfg)["token_env"] = "FINLAB_ISOLATED_MEMORY_TOKEN"
                 except ValueError as exc:
                     raise specmod.SpecError(f"{job['job_id']}: {exc}") from None
             path = os.path.join(scratch, cfg["run_id"] + ".json")

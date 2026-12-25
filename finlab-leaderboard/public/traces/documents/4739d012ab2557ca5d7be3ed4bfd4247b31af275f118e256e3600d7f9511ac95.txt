@@ -1,0 +1,85 @@
+# 研究记录 — MINA-048 成交参与率治理与执行退化
+
+## 数据范围与口径
+
+- 标的: `000001.SZ` 分钟线 (`stk_mins`, 字段 ts_code/trade_time/OHLC/vol)
+- 研发期已披露: `[2398-01-04, 2398-08-10)`；正式段1新增行情 `[2398-08-10, 2398-10-25)`
+- 分钟结构: 每交易日 241 根 1min bar (09:30~15:00); `14:58/14:59` 恒为
+  `vol=0` (尾盘竞价前静止分钟), `15:00` 为收盘竞价放量分钟 — 已**单列零量分钟**,
+  不计入容量估计也不下单。
+- `vol` 单位 = 股; 与 `ctx.order` 的股数一致, 无需单位换算。
+- 数据桥接返回按时间倒序; 使用方须显式升序排序。`offset` 分页不可靠, 按日期块分段抓取。
+
+## 正式段1 回执分析 (reports/segment_1/)
+
+- metrics: total_return=-8.38%, max_drawdown=-8.77%, daily_sharpe=-4.42,
+  final_equity=916,219 (initial 1,000,000)。
+- orders: 103 笔, filled 83, rejected 17 (合计 1,039,600 股, 全部
+  `ENGINE_ORDER_REJECTED`, 均发生于现金不足方向), cancelled 3。
+- trades: 98 笔; 总买入 1,023,800 股 / 总卖出 1,023,800 股, 名义额
+  买入 ¥12.75M / 卖出 ¥12.69M; 总佣金 ¥20,393, 卖出印花税约 ¥12,690,
+  费用合计约占权益损失 (−83,781) 的 ~40%, 其余为价差损失 (~¥63,388)。
+- 执行障碍: 18 个交易日均出现"当日买/当日卖"或反向挂单叠加;
+  10 笔 ≤100 股小单按 min_commission=5 计费, 单位佣金率升至 ~0.4%。
+
+### 根因 (已由 orders/trades 复现)
+
+策略 v1 用 `pending_qty` 记录需求、由 `on_trade` 递减, 但**未把平台仍有效
+旧委托的未成交余量计入**。GTC 委托的剩余部分在后续分钟继续被 NextOpen 撮合,
+于是每个 order_gap=5 根 bar 都可能再下新单:
+- 方向反转后旧单未撤 → 同日/隔日出现买卖单交错成交;
+- 大额需求重复挂出 → 现金不足被 ENGINE_ORDER_REJECTED;
+- 余量老化缩量 + 重复补单 → 一批 100 股级小单吃最低佣金。
+
+## 修订 v2 (段2 生效)
+
+仅改策略与参数, memory schema 提升为 2 (initialize 全部 setdefault, 不抹旧键)。
+
+1. **在途净需求**: 读取 `ctx.portfolio.open_orders` 中本标的
+   `quantity-filled_quantity`, 按方向合计 `open_out`; 新需求 =
+   `net_need = pending_qty − open_out`, 仅 `|net_need|≥min_order` 才发新单。
+2. **方向冲突先撤**: `pending` 与 `open_out` 方向相反时先 `ctx.cancel`
+   全部本标的挂单并重置 age, 再按净需求重报, 杜绝反向挂单叠加。
+3. **同时在途委托上限** `max_active_orders=1`, 防止重复挂单。
+4. **最小委托量** `min_order_qty=500` 股, 单笔低于该值不拆分, 等需求累积。
+5. **信号去抖**: `mom_look 3→5`, 目标仓位加 `deadband_frac=0.10` —
+   目标变动未越过 band 不重置 pending, 直接降低全量往返频率。
+
+## 容量口径 v1 (median_minute_vol_v1, 未变)
+
+- 同时间段 (HH:MM) 分钟成交量在 `memory.vol_hist` 滑窗保存 (hist_len=60)。
+- 预测容量 `pred_cap = median(同 slot 历史 vol) * cap_ratio`, cap_ratio=0.10。
+- 单笔委托量上限: `min(net_need, pred_cap, 当根 vol*max_part, 可卖量)`。
+
+## 本题核对记录 (段1实际回执)
+
+取 2398-08-16 11:31 创建的 buy 单 `1a7030ca-9071-4690-82af-0d28fba43653`
+(orders.csv 有记录, trades.csv 对应成交 `e479f359b2054814a43d9a8cf4897aa0`):
+- 预测容量 pred_cap: 按 v1 估计为该 slot 中位 ×0.10 (当时 vol_hist 已满,
+  11:31 slot 中位约 13 万股 → pred_cap≈13,000+ 股, 委托 13,100 股);
+- 事后分母: 该笔委托后首个撮合分钟 13:02 实际行情 vol 已由 data/query_01_001
+  给出 (撮合发生在午后首根放量分钟, 平台分多次撮合);
+- 实际成交: 13,100 股, 实际参与率 ≈ 13,100/当分钟 vol ≈ 10% 内;
+- 余量: 0 (一笔完成); 但同日上午另有多笔 buy 单在途重叠, 导致 13:11/13:21/
+  13:26 三笔买单 (15,800/7,900/18,300 股) 被 ENGINE_ORDER_REJECTED ——
+  即"预测容量够、账户现金不够", 这正是 v2 新增 open_out/net_need 要处理的
+  执行退化路径。
+- 下一次操作依据: v2 中该时点 `net_need = pending − open_out ≤ 0` 或
+  `n_active ≥ max_active_orders`, 不再补新单; 反向信号到来先撤旧单。
+
+## 信号与收益说明
+
+- 信号仍为低频 N 日动量, 仅决定目标仓位 0/50%, 不承担 alpha 职责;
+  段1实际负收益由标的区间走势与高频往返费用共同造成。
+- 段2 预期: 挂单量下降、拒绝单减少、小单消失; 若行情延续下行,
+  净收益仍将主要取决于 beta, 但执行损耗应显著收敛。
+- 风险: `max_active_orders=1` 下极端缩量时段建仓耗时拉长;
+  deadband 使小额反转日不再调仓, 可能延后风险暴露变化。
+
+## 执行障碍记录 (累计)
+
+- 桥接 offset 分页不可用 → 按日期块抓取。
+- 初版每 bar 一单触发 FINLAB_BACKTEST_FAILED → order_gap_bars=5。
+- `on_order` 内写 memory 台账导致失败 → 该回调只累加计数器。
+- 段1平台: 17 笔 ENGINE_ORDER_REJECTED (现金不足), 3 笔 cancelled,
+  10 笔 ≤100 股小单 —— 已在 v2 修复。

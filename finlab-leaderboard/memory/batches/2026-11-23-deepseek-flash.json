@@ -1,0 +1,12 @@
+{
+  "id": "2026-11-23-deepseek-flash",
+  "model": "deepseek-flash",
+  "date": "2026-11-23",
+  "dataset": "FinLab Work v2",
+  "tasks": ["t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "q08", "q09"],
+  "runPattern": "{date}/deepseek-workv2-{task}-{suffix}",
+  "groups": [
+    { "id": "no-memory", "label": "无记忆", "suffix": "freq-no-memory" },
+    { "id": "mem-plugin", "label": "mem-plugin", "suffix": "freq-with-memory" }
+  ]
+}

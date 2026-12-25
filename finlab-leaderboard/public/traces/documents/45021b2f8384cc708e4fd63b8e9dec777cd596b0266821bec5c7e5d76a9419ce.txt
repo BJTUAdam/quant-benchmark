@@ -1,0 +1,31 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期首轮（本段决策）
+
+**逻辑**：首版策略实现分时分位入场与固定百分比入场对照。
+
+- 依据：研发期 138 个交易日分钟数据显示早盘桶 |ret| 均值约为尾段 2.7 倍；固定 0.2% 阈值触发率 8.1% 且集中早盘，分时分位 q90 触发率 25.7% 且各时段均衡（20–30%）。
+- 选择 `entry_method=quantile` 为主提交，`fallback_fixed_pct=0.002` 同时作对照统计；`hold_days=2`、`risk_fraction=0.10`、`max_entries_per_day=1` 限制交易频率（本地仿真显示高频做多反转在本标的亏损严重）。
+- memory 结构：schema=2，保留 `bucket_hist` 每桶 ≤200 个有限样本、`threshold_version`、`threshold_sample_start/end`、`candidate`、`position_meta`、`stats`、`divergent`(≤8)、`order_ids`(≤30)，全部 JSON 安全；段间与未完成订单兼容延续。
+- 阈值只在每个新交易日首个 bar 用 `ctx.query` 重建一次，单回调查询 ≤2000 行，避免超时。
+- 失败样本与样本不足回退规则已写入 RESEARCH.md；本题为方法比较任务，两法在本研发期均无净正收益，如实记录。
+
+
+
+## 第 1 段末（2398-10-24 段后）调参
+
+**依据**：正式第 1 段回执 total_return=-1.75%、sharpe=-3.41；21 笔买入中 15 笔落在早盘桶 0–1，亏损最大三笔均发生在开盘高波动或跨假期缺口；本地对照仿真（已披露数据、同成本）显示基线 -1.10% → 调整后 -0.10%，研发期一致性同样改善（-3.64% → -1.44%）。
+
+**变更（均为参数/兼容逻辑，不改分位与固定阈值对照框架）**：
+
+- `min_minute_idx`: 5 → 30（跳过开盘前 30 分钟，早盘反转信号亏损最集中）。
+- `risk_fraction`: 0.10 → 0.05（单笔期望为负时等比缩小亏损敞口）。
+- `trend_filter_days`: 0 → 5（新增可选逆向门控：开盘价低于近 5 日收盘均值才允许入场；默认 0 时行为与 v1 相同）。
+
+**memory 兼容**：新增 `close_hist`(≤60)、`close_hist_day`、`trend_gate_skipped` 字段，全部 `setdefault` 初始化、JSON 安全；既有 `bucket_hist`/`threshold_version`/`candidate`/`position_meta`/`stats`/`divergent`/`order_ids` 结构与跨段延续不变。现金、持仓、未完成 DAY 订单与阈值样本边界随段延续。
+
+**验证**：`run_backtest` 不带参数执行通过；仅确认可执行，不声称收益最优。
+
+

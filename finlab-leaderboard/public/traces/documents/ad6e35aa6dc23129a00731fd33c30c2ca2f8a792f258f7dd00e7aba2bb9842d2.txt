@@ -1,0 +1,41 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 轮次 1（研发期首版，虚拟可见边界 2400-08-08 之前）
+
+决定：交付可运行的 FU 三腿曲率（蝶式）策略，只控制一阶期限斜率暴露，并把近远月双腿斜率
+作为同时点的比较基准。
+
+已用证据（均为已披露研发数据 [2400-01-02, 2400-08-08)，145 个交易日、8 个结构段）：
+- `fut_basic` 返回 FU2402–FU2508 的上市/退市虚拟日期；`fut_daily` 取得 FU2402–FU2411 共 978 条日线。
+- 曲率 C 的段内 AR(1)≈0.50，标准差 34.2 元/吨（≈中月价格 1.0%）；斜率 S 的 AR(1)≈0.63，标准差 127 元/吨。
+- 条件均值：z ≥ +0.75 时次日 ΔC 均值 −5.56（t = −2.91，n = 16）；z ≤ −0.75 时 +0.60（t = 0.09，n = 31）。
+- 选腿门槛（进入 12 天 / 300 手，保留 10 天 / 60 手）依据近月临近到期成交量骤然萎缩与阈值抖动证据。
+
+代码改动（strategy.py / backtest.py / params.json）：
+- `strategy.py`：三腿目标（U=2 手，`q_mid=s*U`、`q_near=-s*round(U*(1-w))`、`q_far=-s*(U-A)`），
+  逐腿差额下单、在途手数核算、单腿先成交时停开+超时平仓、换月先撤冲突委托再平旧腿、资金与残余核对。
+- `backtest.py`：保持 `finlab.sdk.launch("strategy.py", "params.json")` 入口不变。
+- `params.json`：从 `{}` 改为完整参数表，后来把 `min_dte_entry/min_dte_keep` 由 10/3 改为 **12/10**
+  （10/3 版本在 24000520 起的组合拖到 FU2406 只剩 2 天到期，其行情 24000529 结束导致平仓无法成交、
+  期末留 −1 手裸腿；12/10 版本研究窗期末为空、无中止事件），并新增 `tick_size`、`limit_buffer`。
+
+执行文件排障（每次只改一处，未重复提交同一次失败）：
+1. `fut_basic` 带 `exchange/fut_code` → `FINLAB_PARAMETER_NOT_REPLAYABLE`；改为只给 `limit`。
+2. `fut_daily` 用 `start_date=24000101` → `FINLAB_TIME_RANGE_EXCEEDED`；改为 `24000102`。
+3. 策略内 `start_date` 取“当月 1 日”在每月首个交易日越界 → `FINLAB_BACKTEST_FAILED`；
+   改为只给 `end_date=当日`。
+4. 1 手买单用 `limit_price=None`（以及 `position_effect="open"` 变体）均失败 → 本绑定要求显式限价；
+   改为“收盘 ±3% 按最小变动价位取整”的限价 + `tif="DAY"`，并逐腿核算差额。
+   随后完整策略通过平台 `run_backtest`（仅确认可执行）。
+
+memory 兼容方式：`schema` 保持 1，所有键用 `setdefault` 补齐，新增字段（`limit_blocks`、`roll_days`、
+`trades`、`order_events`）不影响旧段留下的现金/持仓/未完成订单；`plan`、`hist`、`orders`、
+`roll_wait`、`stats` 继续作为跨段承接三腿目标、已成交手数、每腿剩余量与诊断计数的载体，
+`hist/log/trades/orders` 均有长度上限，保证有限 JSON。
+
+未做/留待后续：正式七段的连续账户指标、更大的组合规模（需拆 2 手递增并验证成交能力）、
+“恒定做空曲率”的结构性假设（研发期 SR 1.61，但可能只是样本期凸性漂移）。
+

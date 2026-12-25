@@ -1,0 +1,191 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1（研发期首版，2400-08-08 前披露区间 [2400-01-02, 2400-08-08)）
+
+**交付**：`strategy.py`、`backtest.py`（沿用 `finlab.sdk.launch("strategy.py","params.json")` 入口）、
+`params.json`、`RESEARCH.md`。`run_backtest`（无参数）→ `execution_verified = true`。
+
+**新增交易逻辑**：FU 真实挂牌合约上的趋势复合信号（`mom_looks=[20,60,120]` 按 3% 幅度归一取均值，
+叠加权重 0.5 的近-次近月期限结构斜率项，`band=0.25` 开/平仓阈值），单一净头寸；
+ATR20 风险预算定手（`risk_per_atr=0.010`，`max_lots=25`），并受 `margin_cap=0.30`、
+`cash_use_cap=0.85`、合约各自保证金比例（0.20/0.15/0.14/0.11）与乘数 10 约束；
+主力合约按持仓量排序 + `hysteresis=0.8` 迟滞，`min_dte=25`/`min_vol=5000`/`min_oi=30000` 过滤。
+
+**新增费用账本（本题核心）**：`on_trade` 按 FIFO 批次归属，用"成交交易日 vs 批次开仓交易日"分类
+开仓/平今/平昨；每笔记录成交额与三列费用（元）：`actual`（生效绑定费率配置计算）、
+`shadow_fixed`（同批成交仅替换固定费率，默认 0.5bp）、`dyn_ref`（开0.5/平昨0.5/平今1.5bp 分档假设）。
+汇总写入 `memory.ledger.{total,by_class,samples,recent}`，`order_ref` 由 `on_order` 的 `id` 关联
+（`on_trade` 无 order_id/费用字段，关联为尽力而为）。
+
+**研发期证据（`run_local_backtest`，同一行情范围/初始 1,000,000/同一风险上限/同一批成交）**：
+84 笔成交（开仓 31 / 平昨 53 / **平今 0**）、292 手、成交额 9,430,460 元、3 次主力切换（2 次在持仓期内）。
+实际（回执费率 0）+10.05%、夏普 1.92、最大回撤 −4.22%；影子固定 0.5bp 费用 471.52 元 → +10.00%、1.91、−4.23%；
+分档列因平今无样本与固定列相同；按手 2 元 584 元、20 元 5,840 元（净收益 +9.46%）。
+盈亏平衡单边费率 106.5bp。对账样本与逐笔差额见 RESEARCH.md §6。
+
+**平今无样本的判定依据**：`fill_policy=NextOpen` + 日线使开仓与平仓必落在不同交易日；
+同回复内同合约双向委托被策略显式禁止（每合约一笔净订单、换月先撤冲突旧委托）→ 机会数 0。
+
+**段末可核对的已披露证据**：`runtime_profile.json`（FU 36 合约乘数/保证金/到期、NextOpen、
+费用配置全 0、7 段区间）、`bridge_contract.json`（披露区间与字段白名单、越界整次拒绝）、
+`SUBMISSION.md`（按手固定费用、平今差异费用、历史动态保证金未实现）。
+
+**数据查询与错误处理记录**：`fut_daily` 区间查询成功（1733 行/19 合约/145 交易日，无分页缺口）；
+`start_date=24000101` 触发 `FINLAB_TIME_RANGE_EXCEEDED` → 起点改为披露下界 24000102；
+`trade_date=24000407` 返回 0 行按缺失行情记录；`fut_basic` 触发
+`FINLAB_FIELD_NOT_ALLOWED`（非白名单字段）与 `FINLAB_PARAMETER_NOT_REPLAYABLE`（含白名单字段组合）
+→ 放弃该接口，改用公开绑定表固化到期/乘数/保证金，并在 RESEARCH.md §3 记录为接口不可用。
+
+**执行文件修复**：移除不在允许导入清单中的 `__future__`（原报 `未声明依赖：strategy.py`）；
+修正 ATR 手数函数取历史参数错误（原会恒返回 0 手导致空转）；新增"当日无行情不下单"与
+"换月新开腿不超过待平腿+2 手"的残余守卫；诊断计数写入 `memory.diag`。
+
+**memory 兼容**：`schema=1`，`initialize/_ensure` 仅幂等 `setdefault`，不重置段间状态；
+持仓批次、分类账本、费率假设、订单关联、权益序列与诊断均跨段延续，后续更新只影响未来决策。
+本轮未改变账户结构与已有未完成订单处理方式（只撤同合约冲突委托后重下净差额）。
+
+
+**本轮收尾更正与收敛决定**
+
+1. 合约数量更正：生效绑定 FU 真实挂牌合约为 **35 个**（FU2402–FU2412、FU2501–FU2512、FU2601–FU2612），
+   先前记录误写 36；`params.json` 实际固化 35 条（乘数/保证金比例/到期日），RESEARCH.md 已同步更正。
+2. `query_data` 计数更正：15 次调用 = 成功 8 次（含 1 次空交易日返回 0 行）+
+   `TIME_RANGE_EXCEEDED` 3 次 + `PARAMETER_NOT_REPLAYABLE` 3 次 + `FIELD_NOT_ALLOWED` 1 次。
+3. RESEARCH.md §6 对账记录中 #61（24000807 FU2411 buy 15 手）的归类描述更正为
+   "信号转向平掉 24000802 开仓批次"，与 #60（同批次先平 1 手）共同说明**部分成交下的 FIFO 归属**；
+   两类均按批次开仓日判为平昨，非移仓腿本身。
+4. 本轮已使用证据：`runtime_profile.json`（NextOpen、乘数 10、分合约保证金、费用配置全 0、7 段区间）、
+   `bridge_contract.json`（35 合约列表、披露区间 `[2400-01-02, 2400-08-08)`、字段白名单、越界整次拒绝）、
+   `SUBMISSION.md`（`on_trade` 无 order_id/费用字段；按手固定费用与平今差异费用未实现）、
+   `fut_daily` 研发区间行情、以及本轮 `run_local_backtest` 的双账本对照结果。
+5. 保持决定：**沿用首版逻辑与参数进入正式段**（不平仓重置、不改费率假设），因为
+   (a) 影子账本的固定费率与分档费率在无平今样本时给出相同数值，调参不会改变本题核心差额；
+   (b) 参数稳健性区间夏普 1.2–1.9，无单点依赖；(c) 费用结论对 0.1–20 元/手与 0.1–2bp 假设均不翻转符号。
+   段末若披露 `trades.csv`/`equity.csv`，将按账户残差复核回执扣费，并在下一轮变更记录说明使用的证据。
+6. memory 兼容：无结构变更（仍为 `schema=1`），`_ensure` 幂等补齐缺失键，保留既有批次、
+   分类账本、订单关联与未完成订单；账户现金/持仓不重置。
+
+
+## 轮次 2（正式段 1 反馈后：改逻辑 1 处 + 费用口径标定，账户/订单/memory 兼容延续）
+
+**段 1 反馈**：`reports/segment_1/metrics.json` → 净收益 −3.0163%、日收益年化夏普 −1.3739、最大回撤
+−5.9289%、final_equity 969,836.51（scope=cumulative_checkpoint_history，settlement_mark，1 段）。
+
+**关键新证据（推翻 r1 的"实际费用=0"前提）**
+1. `trades.csv` 13 笔成交全部带非零佣金（合计 83.49 元），而 `runtime_profile.json` 披露的
+   `commission_rate/min_commission/stamp_tax_rate/transfer_fee_rate` 仍全为 0，
+   `execution_rules=platform_private_per_event` → 配置口径与回执口径不一致，真实费率只能反标定。
+2. 逐笔 `commission / (价×10×手数)` 只有两档：成交日 24000823/0826/0828/0829/0902 = 1.00e-5（0.1bp），
+   成交日 24000910 起 8 笔 = 5.00e-5（0.5bp）。同一档内开仓与平昨费率相同 → 已披露证据只支持
+   **费率随时间换档**，不支持按开平类别分档或按手固定额。换档时点仅能界定为成交日 ∈ (24000902, 24000910]。
+3. `position_effect`：开仓 6 / 平昨 7 / **平今 0**（`close_today_lots` 合计 0）；策略 FIFO 逐笔归属与回执
+   13/13 一致（含 13 手平仓冲 3 个批次的部分成交归属）。
+4. 账户恒等式闭合：1,000,000 − FIFO 已实现 30,080.00 − 佣金 83.49 = 969,836.51 = 平台 final_equity（残差 0.00），
+   期末持仓 0 手、无未完成订单、无撤单/废单；权益曲线逐点最大回撤 = −5.9289%（peak 09-11 → trough 10-09），
+   与 metrics 一致 → 未发现配置与回执之外的隐性扣费。
+5. 固定费率(0.5bp)影子在同一批成交上 = 157.38 元，比真实 83.49 元**高估 73.89 元（+88.5%）**；
+   分类别开仓 33.46/78.19、平昨 50.03/79.19、平今 0/0。费用只占段 1 亏损的 0.28%（市场盈亏 99.72%）。
+
+**本轮改动**
+* `strategy.py`（r2）：账本新增 `actual_est`（按成交日取 `params.observed_fees` 档 × 类别乘数 + 按手额）、
+  `ledger.fee_regime`（档位 n/lots/turnover/fee/rate/首末成交日）与 `ledger.fee_evidence`
+  （`fills_with_est`、`config_zero_but_receipt`、`shadow_over_actual`、`last_receipt_check`）；成交明细加
+  `regime/est_rate`；`actual`（配置口径 0）与 `shadow_fixed/dyn_ref` 列保留以延续 r1 对照。
+  另修正平仓计划的 `available_positions` 裁剪：买回平空不再被 0/缺失静默丢弃（`diag.avail_clip_fallback`），
+  卖出平多仍尊重可卖数量（`blocked_sell`）。`mom_looks` 默认与解析改为 [20,60]。
+* `params.json`（r2）：新增 `observed_fees`（两档 + 证据 + 单位说明 + 类别乘数占位）；
+  `engine_fees._note` 与 `shadow_fixed._note` 标注段 1 实测偏差；`mom_looks=[20,60]`；其余参数、
+  风险上限、手数口径与守卫全部不变；`_change_note` 写明三处改动依据。
+* `backtest.py` 未改（`finlab.sdk.launch("strategy.py","params.json")`）。
+* `run_backtest`（无参数，改动后复验）→ `execution_verified=true`。
+
+**为何改逻辑（不是调参）**：段 1 权益曲线在 2400-10-11~10-23 连续 9 个交易日保证金占用为 0。本地同引擎
+诊断显示三腿动量归一后长期项（mom60 −7%~−14% → −1、mom120 −8%~−14% → −1）与 mom20（+9%~+14% → +1）
+互相抵消，原始分恒为 −1/3，加期限结构项后落在 ±0.25 阈值内 → 既丢业绩又丢费用样本。分段对照
+（同一行情范围、初始 1,000,000、同一风险上限）：`looks=(20,60)` 在 2400-01~05（+8.65%，与 r1 完全相同）、
+2400-05~08（+2.63% vs +2.41%）、段 1 窗口（+1.56% vs −1.83%）、全程（+11.01%/夏普 1.43 vs +8.18%/1.15）
+三窗口均不劣于 r1，空仓交易日 55→32、成交笔数 99→101。故去掉 120 日腿属于"消除已观察到的执行障碍"，
+不是拟合单段。`band=0.15/0.20`、`w_term=0`、`looks=(60,120)`、`risk=0.015`、`min_delta=2` 未同时改善
+两个窗口（`min_delta=2` 会把成交笔数 84→31，减少本题费用样本），本轮**不调**。
+
+**保留项**：影子固定费率仍取 0.5bp（与段 1 R2_std 档实测一致，便于跨段比较）；分档参考列
+（0.5/0.5/1.5bp）与平今无样本的处理不变；批次/FIFO/订单关联/意图队列/权益序列机制不变。
+
+**memory 与账户兼容**：`schema` 1→2，仅幂等 `setdefault` + 单元格补齐 `actual_est`，不清空、不重算历史累计；
+段 1 结束时现金 969,836.51、持仓 0 手、无未完成订单，`batches/intents/orders_live/ledger.recent` 原样延续，
+新增键在下一笔成交后开始累计。r2 只影响后续决策，已发生的成交与记账保留。
+
+**失败与修复（本轮工具报错，如实记录）**
+* `run_local_backtest` `KeyError:'high'`：把只含 `open,close,settle,vol,oi` 的当日切片记录当成完整日 bar。
+  改为按 `(ts_code, trade_date)` 做字段级合并并优先覆盖含 high/low 的记录（合并后面板 2,307 行、
+  21 合约、193 交易日，含 high/low 的行 2,307，无残缺）。
+* `run_research` 报错"研究代码不能动态执行其他代码"（原计划用 `exec` 导入 strategy.py 回放 13 笔成交）：
+  取消动态导入，改为 AST 静态检查（导入仅 math/datetime/finlab、回调齐备、params 无 NaN/Infinity、
+  35 合约、两档 observed_fees）+ 用回执字段独立复算费用/分类/账户恒等式；策略代码路径本身由
+  `run_backtest` 复验可执行。
+* `run_research` `NameError: s` / `KeyError: 'timestamp_iso'`：变量名与列名笔误（equity.csv 只有
+  `timestamp` 列）；已改为 `r["symbol"]` 与 `e["timestamp"][:10]` 后重跑通过。
+* 数据查询：本轮 `query_data` 2 次均成功（无新增越界）；`TIME_RANGE_EXCEEDED` 等历史失败记录保持 §3。
+
+**风险说明与下一段观察点**：(1) 长假跳价仍是主风险（段 1 的 09-30→10-08 空档 +7.7% 造成几乎全部亏损），
+日线 + NextOpen 无法事前处置，候选动作是降 `risk_per_atr` 或依平台日历在空档前减仓，而非改费率假设；
+(2) `observed_fees` 两档模型在换档窗口 (24000902, 24000910] 内没有成交样本，若段 2 出现第三档或
+ratio ≠ 5e-5，将在段末重标并更新 RESEARCH §6/§10；(3) 研发期区间的真实费率仍属外推假设，只在段 2+
+回执到达后才可核实；(4) 去掉 mom120 会提高换手（全程成交笔数 +2、佣金 est 183→228 元），需继续核对
+是否引入 1 手抖动式微换手；(5) 平今机会数为 0 的结构性判定未变，若出现残单反向撮合将自动计入分档差额。
+
+
+## r3 · 正式段 2 反馈后的维护（2400-10-24 ~ 2400-12-31 回执披露后）
+
+使用的已披露证据：`reports/segment_2/{metrics.json,orders.csv,trades.csv,equity.csv}`（累计 37 笔成交、
+97 个权益时点）、本轮新增查询 `data/query_02_001.json`（全合约 24001024–24001231，587 行 / 14 合约 /
+49 交易日，`meta.disclosure_range=[2400-01-02, 2401-01-02)`、`stage=2`）、公开 `runtime_profile.json` /
+`bridge_contract.json`，以及 r1/r2 已有记录。
+
+1. 对账（研究结论，非代码改动）：段 2 新增 24 笔成交 / 103 手 / 成交额 3,172,820 元，真实佣金 93.22 元，
+   同批成交按固定 0.5bp 的影子账本为 158.64 元（影子高估 70.2%，混合费率 0.294bp）；累计段 1+2 为
+   real 176.71 / shadow 316.02（+78.8%）。逐日盯市复算与 `equity.csv` 97 个时点逐点相等（最大残差 0.0000），
+   账户恒等式 969,836.51 + 33,660.00 − 93.22 = 1,003,403.29 成立；FIFO 分类 37/37 与回执
+   `position_effect/close_*_lots` 一致；平今仍为 0 笔。
+2. 新证据：**真实费率在段 2 内第二次换档**，且方向相反——成交日 ≤24001121 为 5.00e-5、≥24001122 为
+   1.00e-5（换档边界被压缩到相邻两个交易日）；跨档移仓腿对（11-21 平旧 12 手 18.63 元 + 11-22 开新
+   14 手 4.33 元）真实 22.96 元 vs 固定费率 40.26 元（影子高估 75.3%）。同合约跨日费率不同排除
+   "按合约固定"，FU2501 在 DTE 83/67/40 天同为 0.5bp 而 DTE 67 天的 FU2503 为 0.1bp 排除"按剩余期限"；
+   换档与移仓日重合，故"合约 × 日期"仍待段 3 判伪。0.1bp 档 元/手 随价格线性（fee/(手数×价)=1.00e-4）、
+   最小佣金 0.31 元 → 无按手固定额、无 ≥1 元最低佣金。
+3. `params.json`（执行文件，改动 1/2）：`observed_fees.schedule` 增加第三档 `R3_low`
+   （from=24001122，rate_of_notional=1e-5）并写入证据与判伪条件；更新 `shadow_fixed._note` 为
+   段 1/段 2/累计三组差额；新增 `fee_probe` 配置块（max_attempts=6、min_gap_bars=12、lots=1）；
+   `params_version` → `FUT2Y-027-r3`。理由：r2 的两档表会把段 3 成交一律按 0.5bp 估计，而段 2 末
+   16 笔实测全是 0.1bp，不更新会让 `actual_est` 列在段 3 系统性高估 5 倍。
+4. `strategy.py`（执行文件，改动 2/2）：新增**平今费用探针** `_fee_probe()`——只在"目标合约当前无仓 +
+   本时点正要新开仓 + 非移仓腿 + 非回撤停开 + 距上次探针 ≥12 个时点 + 全局 ≤6 次"时，对同一合约
+   追加 1 手反向 GTC 单，使同一开盘同时产生开仓与平今，从而把本题唯一缺失的费用类别（平今，
+   37 笔 0 样本）从结构性无样本变成可核对样本；配套新增 `memory.probe`（attempts/last_day/last_bar/
+   close_today_fills/first_close_today_day/history/open_ids）、`ledger.fee_evidence` 的 4 个探针键、
+   `diag.{probe_placed,probe_swept,probe_close_today,probe_blocked}`，并在 `on_bars` 增加探针残单
+   自动撤除、在 `on_order` 追踪探针委托号（`ctx.order` 无返回值时也能撤）。schema 2→3 仍为幂等
+   `setdefault`，不清空历史账本、批次、未完成订单。信号、手数公式、band/w_term/risk/max_lots/
+   margin_cap/min_dte/min_vol/min_oi/hysteresis/回撤守卫全部不变。
+5. 变体对照（自写 NextOpen+FIFO+换档费率重放器，`run_local_backtest`）：段 2 窗口以真实期初
+   969,836.51 复算，r2 base +3.43% / 夏普 +2.69 / 回撤 −2.00% / 24 笔，与平台 +3.46% 的 24 笔中
+   **22 笔逐笔一致**；加回 120 日腿为 −0.30%（进一步确认 r2 的换腿）；`risk=.007/.013`、`band=.15/.20/.30`、
+   `w_term=0/1`、`looks=(20,)/(20,40)`、`min_adj=2`、`margin_ratio 覆写 0.10` 均未在两窗口同时改善或
+   与费率样本目标冲突 → **不调参**。探针成本实测：段 2 窗口 3 次 → 3 笔平今、−0.062pp、佣金 +4.34 元；
+   全区间 5 次 → 5 笔平今、−0.032pp。
+6. 其他记录：实际保证金比例反标定为 0.09–0.12（FU2411 0.10/0.12、FU2501 0.09/0.10、FU2503 0.09），
+   低于披露 0.20；本地复算显示覆写为 0.10 后成交与净值逐点不变（手数由 ATR 风险预算约束）→
+   记录差异但不据此加杠杆。段 2 末接续状态：FU2503 多 15 手、cash 958,826.29、未成交订单
+   `858c3c60-03de-47a6-b5ff-cd7003ae8d24`（FU2503 buy 1, new）；段 3 首个 `on_bars` 沿用"先撤同合约
+   冲突委托再按净差额重下"。
+7. 工具边界（实测）：`run_research`/`run_local_backtest` 沙箱禁止动态执行代码（`importlib`/`__import__`/
+   `exec` 触发 `研究代码不能动态执行其他代码`，一次误用还返回 `run_research 只用于数据研究；
+   策略评估请使用 run_backtest/sweep`）→ 已改为纯静态 import 的独立重放器，不再尝试导入 `strategy.py`；
+   另一次 `LOCAL_COMMAND_FAILED` 是复算函数里对 `(日, 权益)` 元组直接做除法，已修正。
+8. 验证：`run_research` AST/JSON 静态检查通过（导入仅 math/datetime/finlab，无 exec/eval/importlib，
+   params 无 NaN/Infinity，旧 memory 迁移后 JSON-safe）；`run_backtest`（无参数）在 r3 三个执行文件
+   定稿后复验 `execution_verified=true`。RESEARCH.md 同步更新 §1–§13（新增 §6.5 段 2 逐笔对账表、
+   §7 探针与机会数、§9-8/9-9 新障碍、§12 schema 2→3 兼容、§13 变体表与判定）。
+

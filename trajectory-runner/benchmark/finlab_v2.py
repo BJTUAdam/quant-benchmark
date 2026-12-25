@@ -27,6 +27,7 @@ from model_client import load_config, ModelClient, MAX_REQUEST_ATTEMPTS
 from skill_registry import SkillRegistry
 from skills.mcp import configured_docs
 import memory_handoff
+import run_profile
 from user_agent import UserAgent, context as user_context, render as render_user
 from finlab_v2_adapter import (
     Backend, BackendError, Tools, TOOLS, CORE_TOOLS, SUBMISSION, PUBLIC, read, save, digest,
@@ -97,7 +98,7 @@ def config(path):
         "max_strategy_evaluations", "max_sweep_evaluations", "reserved_final_evaluations",
         "research_timeout_seconds", "max_data_queries", "user_agent", "output_token_parameter",
         "thinking", "reasoning_effort", "temperature", "cost_control", "evidence_driven", "mcp_servers", "skills",
-        "memory_handoff"}
+        "memory_handoff", "user_profile"}
     if set(raw) - allowed:
         raise ValueError("v2 配置存在未知字段")
     if raw.get("schema_version") != "trajectory.finlab.v2" or "api_key" in raw:
@@ -110,6 +111,7 @@ def config(path):
     if type(cfg.get("memory_handoff", False)) is not bool:
         raise ValueError("memory_handoff 须为布尔值")
     memory_handoff.server_for(cfg)
+    run_profile.server_for(cfg)
     if cfg["context_mode"] != "fresh" or cfg["interaction_protocol"] != "environment_feedback_v1" or not cfg.get("user_agent"):
         raise ValueError("v2 入口须配置 fresh、环境反馈预算和 User Agent")
     for field in ("finlab_root", "runs_root"):
@@ -144,6 +146,8 @@ def source_lock(cfg):
         own.append(PROFILE_SCRIPT)
     if cfg.get("memory_handoff"):
         own.append(HERE / "memory_handoff.py")
+    if cfg.get("user_profile"):
+        own += [HERE / "run_profile.py", HERE / "memory_handoff.py"]
     own += [RUNNER / name for name in ("finlab_v2_adapter.py", "finlab_v2_worker.py", "finlab_v2_exit_probe.py", "model_client.py",
         "user_agent.py", "agent_view.py", "usage_ledger.py", "agent_tools.py", "research_runner.py",
         "runtime_environment.py", "docker_sandbox.py", "mcp_client.py", "skill_registry.py", "mcp_requirements.txt")]
@@ -304,10 +308,16 @@ def run_stage(cfg, root, index):
                 "stage_warning_seconds", "stage_urgent_seconds", "stage_hard_seconds")}, ensure_ascii=False)
         handoff_text, handoff_trace = memory_handoff.for_stage(cfg, root, index)
         prompt += handoff_text
+        profile = None
+        if server := run_profile.server_for(cfg):
+            profile_text, profile = run_profile.load_context(cfg, server, index)
+            prompt += profile_text
         system = SYSTEM
         if exploring:
             system = SYSTEM.replace("已有可用方案时及时收敛。", "") + "\n" + EXPLORATION_PROMPT
         system = skills.system_prompt(system)
+        if profile is not None:
+            system += "\n\n" + run_profile.GUIDANCE
         prior = read(root / "stages" / f"{index-1:02d}.json") if index else {}
         stage = {"index": index, "status": "running", "pending": None, "started": time.time(),
             "calls": 0, "research_calls": 0, "data_queries": 0, "evaluations": 0,
@@ -320,6 +330,8 @@ def run_stage(cfg, root, index):
             "user_agent": {"model_calls": 0, "events": []}}
         if handoff_trace is not None:
             stage["memory_handoff"] = handoff_trace
+        if profile is not None:
+            stage["user_profile"] = profile
         # Validation is bound to data visibility as well as executable content.
         # A retained strategy may be delivered unchanged after a review; changed
         # executable files always need fresh validation in that review.
@@ -351,6 +363,9 @@ def run_stage(cfg, root, index):
             out.append("当前执行文件的平台研发验证")
         if exploring and not stage.get("local_backtest_evidence"):
             out.append("本轮成功运行并输出结果的本地研究回测")
+        profile = stage.get("user_profile")
+        if profile and profile["update_required"] and not profile["updated"]:
+            out.append("根据本段模拟用户反馈，调用 memory.run_profile.patch 更新本轮 USER.md")
         return out
 
     def user_event(kind, absent, failed_tools=()):
@@ -413,7 +428,9 @@ def run_stage(cfg, root, index):
                     elif skills.handles(call["name"]):
                         timeout = 30 if exploring else min(
                             30, cfg["stage_hard_seconds"] - (time.time() - stage["started"]))
-                        content = skills.execute(call["name"], call["arguments"], timeout=timeout)
+                        arguments = memory_handoff.stage_arguments(
+                            model_tools, call, cfg.get("run_id"), index)
+                        content = skills.execute(call["name"], arguments, timeout=timeout)
                     else:
                         content = tools.execute(call["name"], call["arguments"])
                     if exploring:
@@ -423,6 +440,7 @@ def run_stage(cfg, root, index):
                                 and (result.get("returncode", 0) != 0 or result.get("submission_errors"))):
                             failed_tools.append(call["name"])
                 stage["messages"].append({"role": "tool", "tool_call_id": call["id"], "content": content})
+                run_profile.record_edit(stage, call["name"], call.get("arguments") or {}, content)
                 persist()
             stage["pending"] = None
             points = {math.ceil(cfg["max_model_calls"] * .6), math.ceil(cfg["max_model_calls"] * .85), cfg["max_model_calls"]}
@@ -500,6 +518,8 @@ def complete_segment(cfg, root, backend, state, index):
         if current["completed_segment"] == index:
             if stage.get("formal_failure"):
                 raise RuntimeError(f"第 {index + 1} 段策略修复已停止（{stage['formal_failure']}）")
+            if index == 0 and cfg.get("memory_handoff"):
+                memory_handoff.publish_research(cfg, root, stage)
             try:
                 backend.call("run", submission=str(dest), research=False)
             except BackendError as exc:

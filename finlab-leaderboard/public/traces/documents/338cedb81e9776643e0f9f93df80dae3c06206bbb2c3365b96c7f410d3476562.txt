@@ -1,0 +1,18 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 2400-10-10 研发首版（rd.1）
+
+- 新建策略：个股20日波动迟滞状态(CALM/VOL) × 沪深300 20日均线状态(UP/DOWN)。
+  分歧=VOL+DOWN 连续3日确认 → REDUCE_ONLY；非分歧连续3日 → NORMAL。
+- REDUCE_ONLY：确认当回调撤销全部可撤买单（区分已成交/待撤剩余），只减不加；
+  分歧期可卖仓按25%/日减、跌破20日均线清仓；被跳过开仓意图记入 memory 不复活。
+- NORMAL：收盘>MA20 且指数非DOWN，按25%现金比例买入至 max 12000股；跌破MA20全卖可卖仓。
+- 参数：vol_enter=0.05 vol_exit=0.038 confirm=3 recover=3 entry_frac=0.25 reduce_frac=0.25。
+- memory schema=1 新建；兼容后续段延续（initialize 检测 schema 不重置）。
+- 数据依据：data/query_00_003~006（研发期至2400-10-09）。
+- 修正：首次查询 start_date=24000101 越披露起点被拒，改为仅 end_date。
+- 本地回测：+15.53% 夏普0.81 回撤−15.86%，3次分歧/恢复，4次跳过。
+- run_backtest 通过（仅验证可执行）。
+

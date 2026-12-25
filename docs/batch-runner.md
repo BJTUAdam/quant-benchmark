@@ -24,7 +24,7 @@
 
 ## 在服务器上运行 B30
 
-服务器需要 Linux x86-64、Python 3.12、uv、Docker 和 Docker Compose。运行账号需要能访问 Docker，服务器需能访问配置中的模型网关。批跑默认并发 1，每题预留 4096 MB 内存。调整并发时，也要为 PostgreSQL 和系统留出内存，并确认模型网关的并发额度。
+服务器需要 Linux x86-64、Python 3.12（内置 SQLite 3.38 或更新版本）、uv 和 Docker。用能访问 Docker 的普通账号运行，服务器需能访问模型网关。批跑默认并发 1，每题预留 4096 MB 内存。调整并发时，同时为 mem-plugin 和系统留出内存，并确认模型网关的并发额度。
 
 1. 先将需要的 `mem-plugin` 版本提交并推送到其独立仓库，再把指向该提交的子模块引用随 `quant-benchmark` 的 PR 合并。服务器上使用 `git clone --recurse-submodules`。已克隆的目录在更新 `main` 后执行 `git submodule update --init --recursive`。
 2. 通过 SSH 将本机 `make-task/task_generator/work_v2/b30/` 下的 `platform_private/` 和 `runtime-local/` 复制到服务器的同一相对路径。保持目录结构，包含五套运行时的 `registry/tasks.sqlite`、`deployment/images.lock.json` 和已确认的资源配置 `.finlab/operator.json`。该交付的绑定按每题 2 CPU、4096 MB 校验资源配置。公开的 `public_tasks/*.zip` 由 Git 提供。
@@ -51,24 +51,26 @@ PY
 docker image save "${images[@]}" | ssh benchmark-host 'docker image load'
 ```
 
-4. 进入服务器上的仓库根目录并安装环境。把根目录 `.env.example` 复制为 `.env`，填写 `OPENAI_API_KEY`，确认 SWE 模型、网关和温度。`mem-plugin` 使用自己的 `.env` 和 PostgreSQL。初始化后设置 `LLM_PROVIDER=openai_compatible`，填写独立的 `MEM_PLUGIN_OPENAI_BASE_URL`、`MEM_PLUGIN_OPENAI_API_KEY`，并设置 `MEM_PLUGIN_OPENAI_MODEL=devin/swe-2`、`MEM_PLUGIN_OPENAI_TEMPERATURE=0` 和 `EMBEDDING_ENABLED=false`。如沿用重排，填写 `RERANK_*` 并启用 `RETRIEVAL_RERANK_ENABLED`。
+4. 进入服务器上的仓库根目录并安装环境。把根目录 `.env.example` 复制为 `.env`，填写 `OPENAI_API_KEY`。样例使用 `http://8.216.60.181:3425/v1` 和 `devin/swe-2-1`，温度为 0。初始化 `mem-plugin/.env` 后使用 `MEM_PLUGIN_DB_BACKEND=sqlite`，设置 `LLM_PROVIDER=openai_compatible`。将同一模型地址和名称分别填入 `MEM_PLUGIN_OPENAI_BASE_URL` 和 `MEM_PLUGIN_OPENAI_MODEL`，单独填写 `MEM_PLUGIN_OPENAI_API_KEY`，并设置 `MEM_PLUGIN_OPENAI_TEMPERATURE=0` 和 `EMBEDDING_ENABLED=false`。如沿用重排，填写 `RERANK_*` 并启用 `RETRIEVAL_RERANK_ENABLED`。
 
 ```bash
 uv sync --project trajectory-runner --locked --extra mcp --python 3.12
 uv sync --project make-task/task_generator --python 3.12
-(cd mem-plugin && uv sync --locked --extra mcp --extra postgres --python 3.12)
+(cd mem-plugin && uv sync --locked --extra mcp --extra sqlite --python 3.12)
 (cd mem-plugin && uv run --no-sync python scripts/init_env.py)
 ```
 
-5. 在一个 `tmux` 会话运行 `./mem-plugin/start.sh --with-postgres`。在另一个会话运行以下命令。`check` 校验 30 题配置、绑定和镜像。`run` 会调用模型，重新执行同一条命令可从已有批次状态继续。
+5. 在一个 `tmux` 会话运行 `./mem-plugin/start.sh`。SQLite 在首次启动时初始化。等服务显示 `ready` 后，在另一个会话运行以下命令。`check` 校验 30 题配置、绑定和镜像。`run` 会调用模型，重新执行同一条命令可从已有批次状态继续。
 
 ```bash
 ./batch-runner/start.sh check batch.b30.json
 ./batch-runner/start.sh run batch.b30.json
 ```
 
+使用已有 PostgreSQL 数据时，先按 [mem-plugin 部署说明](../mem-plugin/README.md#3-启动服务) 设置后端。默认 B30 批次启用隔离记忆和阶段摘要。要验证模拟用户画像的创建和跨阶段更新，使用 [q04 画像测试](trajectory-runner.md#q04-画像测试)。
+
 ## 产物
 
 示例写入 `trajectory-runner/benchmark/results/batches/<batch_id>/`。`runs/` 保存各条轨迹，`logs/` 保存日志，`batch.db` 保存调度状态，`report.json` 和 `report.csv` 提供批次汇总。
 
-B30 的默认批次目录为 `trajectory-runner/benchmark/results/batches/b30swe/`。使用 `./batch-runner/start.sh status batch.b30.json` 查看进度，使用 `./batch-runner/start.sh report batch.b30.json` 更新汇总。
+B30 的默认批次目录为 `trajectory-runner/benchmark/results/batches/b30s21/`。使用 `./batch-runner/start.sh status batch.b30.json` 查看进度，使用 `./batch-runner/start.sh report batch.b30.json` 更新汇总。

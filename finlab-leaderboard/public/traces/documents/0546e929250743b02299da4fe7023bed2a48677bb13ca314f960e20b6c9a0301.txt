@@ -1,0 +1,53 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮 1（首版交付，段前；研发可见边界 2400-10-10）
+
+**目标**：提交可运行的首版（事件定义/分批入场/隔日退出/共享换手额度/跨段账本），并在研发区间完成协议对照。
+
+**数据取证（query_data，8 次）**
+- `daily` 8 标的 ×183 交易日（`data/query_00_004.json`）、`trade_cal`（005）、`index_daily`（006）、
+  `adj_factor`（007）、`stk_limit`（008）；确认 ±10% 涨跌停带、区间内复权因子跳变、指数 +19.46%。
+- 越界记录：`trade_cal`/`daily` 以 `start_date=24000101` 起查两次被整次拒绝 `TIME_RANGE_EXCEEDED`
+  （request_id 分别见平台审计；披露起点实为 2400-01-02），改用 24000102 起后成功；未把越界当空表。
+
+**规则确定（run_research 8 次 / run_local_backtest 13 次）**
+- 事件阈值：固定百分比 → 改为 σ 标准化横截面偏离（`ez ≤ −0.90 或 z ≤ −1.10`，`dev20 ≤ −0.03`），
+  依据是 −5%/−6% 深跌桶在下跌状态回归最强（h3 +2.2%、n=27），固定阈值在低波动段几乎不触发。
+- 退出：`risk_stop −6%`、`invalidate`（跌穿事件前低点 +2.5% 缓冲）、`expiry 7 日`、
+  回归（+8% / 收复 MA20 / dev20 ≥ −0.012），优先级 1/1/2/3/4/4；同标的合并一笔卖单。
+- 额度：单位=权益 1% 含费成交额，买卖合计，滚动 5 日窗口，reserved→filled/released；
+  `cap_pct=1.00`、`entry_share=0.55`（为旧批次风险退出预留 45%）。
+- 对照（同区间同成本同上限）：选定 +8.17%/Sharpe 1.85/MDD −2.51%；不分批单笔 +2.64%/0.54/−5.35%；
+  无额度上限 +8.29%/1.86/−2.69%；不预留退出额度 +8.00%/1.81/−2.68%；紧额度 +5.65%/1.50/−2.60%。
+  → 保留分批 + 适度额度 + 退出预留。
+- 提交版账户口径（本地 NextOpen/T+1/涨跌停/实费台架驱动 strategy.py）：+6.11%、Sharpe 1.45、
+  MDD −3.52%、35 买/37 卖、费用 5,408 元、成交额 9.62×权益、期末空仓无残留订单。
+
+**修复与实现决定**
+1. `STRATEGY_CALLBACK_FAILED:TypeError`（首次 run_backtest）：`_compact()` 收到 datetime 而非字符串
+   （`_compact(_d(day)-timedelta(...))` → `'str' object cannot be interpreted as an integer`）。
+   改为 `_compact()` 同时接受日期对象/字符串（有 strftime 则格式化），并在本地台架复现同栈后修复。
+2. 批次账本抖动：`_reconcile` 原先"先账实差异、后意图核销"，导致当日成交被判为差异并生成
+   `legacy` 批次（`recon_add=46/recon_cut=66`）。改为**先核销昨日意图（成交通知 + 持仓增量交叉校验）
+   落批次，再处理残余差异**；修复后 `recon_add=recon_cut=0`。
+3. 事件生命周期：首笔未成交记 `void` 不进冷却；只有已成交且批次结清的事件才写入 `last_exit` 冷却。
+4. 同标的同日不并存买卖意图（有退出需求即跳过该标的的加仓/新事件），使持仓增量→成交归属唯一
+   （`on_trade` 不提供 order_id 的限制下可用）。
+5. 每回调撤旧单重下、预留即核销；`gross_cap 0.95 / per_symbol 0.45 / cash_buffer 0.02 /
+   max_tranches 3 / target_frac 0.45 / cooldown 3 / max_new_per_day 3 / max_open_events 6` 定稿。
+
+**状态兼容**：memory `schema=2`，`initialize` 仅 setdefault 迁移（不清空账户态/订单/批次）；
+新增字段 `events.fills`、`batches.proceeds/sellable_from/adj`、`ledger.filled_notional/released_notional`、
+`diag.blocked_*` 归因计数；`audit≤30/ledger≤140/order_ids≤120` 上限，实测 43.6KB。
+
+**验证**：修改执行文件后执行无参数 `run_backtest` → `execution_verified=true`（仅确认可执行，
+不含平台研发期评分）。正式段未推进。
+
+**段末调参准则（供后续段使用，须依据当段已披露证据）**
+- 若 `diag.budget_blocked_exit>0` 或出现退出需求被 `budget` 拒绝 → 提高 `cap_pct` 或降低 `entry_share`；
+- 若 `blocked_cash/blocked_gross` 为主 → 降低 `target_frac` 或 `max_open_events`；
+- 若 `void_events` 高（挂单不成交）→ 缩小 tranche、放宽 `min_rebound`；
+- 若 `risk_stop` 占比高且事件均值转负 → 收紧 `entry_ez`（更深的 σ 偏离）而非降低额度。
+

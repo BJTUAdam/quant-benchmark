@@ -1,0 +1,40 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发期首轮(可见数据至 2398-08-10 前)
+
+- 新逻辑：实现午后重开突破策略，同时维护上午高点(A)与午后前15分钟锚点(B)两套窗口，`structure_mode="either"` 取先触发结构；入场限于午后且≤14:30，收盘突破含0.1%缓冲。
+- 退出：旧仓按 on_trade 实际成交价执行 2% 止损 / 3% 移动止盈 / 5 日最大持有(次日上午)，仅卖实际可卖量整手。
+- 订单：单一活动净订单；上午未完成委托午后依赖平台 GTC 回执，不重复发单；on_order 终态清 pending。
+- memory：schema=1，仅存有限 JSON 标量(两套窗口边界、重开锚点、持仓台账、day_closes 长度≤10、breaks 计数)，跨段兼容；initialize 用 setdefault 迁移，不重置既有状态。
+- 依据：研发期7个交易日自研对照，B(午后重建)平均收益与触发机会均不劣于A(保留上午结构)；买入持有基准 -4.29%，两策略约 -0.1%，符合下行期低仓位预期。
+- 验证：run_backtest 执行通过(execution_verified)。
+
+
+
+## 正式段1末维护(反馈 total_return -3.23%, sharpe -2.70, dd -4.99%)
+
+- 证据：reports/segment_1 全段仅 1 笔订单(buy 20400 @12.20, 2398-08-11 13:20 成交, order a9af99e5)，无任何卖出；持仓约 2.5 个月、标的下跌约 13% 期间 2% 止损/3% 移动止盈/5 日最大持有均未发单。
+- 归因：所有退出路径共用 `entry_price is not None` 前提，该键仅由 `on_trade` 写入；正式环境 on_trade 未回传(或格式未匹配)导致退出链整体失效。属执行缺陷，非 A/B 结构信号缺陷。
+- 修改逻辑(非仅调参)：
+  1. 持仓台账改由 `on_bars` 内 portfolio 持仓变化驱动(pos_prev 对比)，0->>0 恢复 entry_price(优先 pending.px/锚点价，回退 bar open)，>0->0 清台账；on_trade 仅作精修。
+  2. pending 买入意图增记 `px`(信号收盘)供成本基线跨段恢复。
+  3. 新增卖单重发冷却 sell_cooldown_bars=3 + exits{stop,trail,aged} 诊断计数。
+- 不变：入场结构(am/pm/either)、窗口边界语义、全部阈值参数；结构优劣证据不足不改方向。
+- memory 兼容：schema 1→2，initialize setdefault 补 pos_prev/sell_cd/exits，段1旧键(am_high 等)保留；不重置既有账户/持仓/订单状态。
+- 风险：段2初继承 20400 股持仓，hold_days 远超上限，预计首个上午 bar 触发 aged 退出锁定既有浮亏；entry_price 恢复值可能与真实成本 12.20 略有偏差，仅影响退出阈值参考。
+- 验证：本轮修改后已执行 run_backtest 验证可运行性。
+
+
+
+## 正式段2末维护(反馈 total_return -1.86%, sharpe -0.66, dd -5.42%)
+
+- 证据：reports/segment_2 共 13 买 11 卖全部成交；段1遗留 20400 股于 10-25 09:34 aged 退出(锁亏 -30,695)，此后段2新开 12 个往返净约 +9,200；退出链修复生效。段内权益 967,693→981,412。
+- 段2范围 A/B 本地对照(48交易日,相同资金/费用/规则)：pm +1.63% > either +1.05% > am -0.50%；72组网格 pm 均值 +2.01% 优于 either +1.62%，cutoff 14:45 全组占优。
+- 调参：structure_mode either→pm(am 窗口保留仅记录)；entry_cutoff 14:30→14:45；pos_pct 0.25→0.30。
+- 逻辑修正：_sess 时段边界改为 hm<12:00 上午段 / 13:00-15:00 午后段 / 午休归 lunch；修复 11:31 边界 bar 误判 pm 导致的上午结构误入场(order 7c51445b)。
+- 不变：退出链(止损/移动止盈/最大持有)、台账 portfolio 驱动、卖单冷却、DAY 单。
+- memory 兼容：schema=2 不变，setdefault 迁移；段末持仓 18800 股、pending 意图与两套窗口状态跨段延续。
+- 验证：修改后已执行 run_backtest 验证可运行性。
+

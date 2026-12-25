@@ -108,6 +108,19 @@ class BatchTests(unittest.TestCase):
         }}])
         specmod.write_json(template_path, template)
         spec = env.spec()
+        def validate_command(*args, **kwargs):
+            paths = json.loads(kwargs["input"])
+            config = specmod.read_json(paths[0])
+            self.assertNotIn("isolated_memory", config)
+            self.assertEqual(
+                openai_profile.isolated_memory_server(config)["token_env"],
+                "FINLAB_ISOLATED_MEMORY_TOKEN",
+            )
+            return batchctl.subprocess.CompletedProcess(args, 0, "VALIDATION " + json.dumps([[paths[0], None]]))
+
+        with patch.object(batchctl.subprocess, "run", side_effect=validate_command):
+            batchctl.validate_configs(spec, spec["jobs"])
+
         run_id, source = specmod.write_config(spec, spec["jobs"][0], 1)
         self.assertEqual(specmod.read_json(source)["finlab_root"], str(env.folder / "other-finlab"))
         store = storemod.open_store(spec)

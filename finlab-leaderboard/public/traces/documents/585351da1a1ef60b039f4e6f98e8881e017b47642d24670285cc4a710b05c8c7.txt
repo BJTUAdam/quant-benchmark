@@ -1,0 +1,115 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮 1（q04 · 2400-01-02…2400-10-10 披露窗口）
+
+**交付**：`strategy.py`、`params.json`、`backtest.py`（沿用 `finlab.sdk.launch` 入口）、
+`RESEARCH.md`、本文件。平台 `run_backtest` 无参执行校验通过。
+
+**数据使用**：仅 `daily / adj_factor / stk_limit / index_daily`（`trade_cal` 可查未用），
+全部限定在 `end_date=当前虚拟日 + limit` 的已披露范围。一次越界请求
+（`start_date=24000101`）被 `TIME_RANGE_EXCEEDED` 整次拒绝，随后改为不带 `start_date`
+的查询方式；策略运行期 `diag.query_errors` 为空。
+
+**首版逻辑决定**
+- 信号建立在复权收益上（`close*adj_factor`），避免 2400-07-12 除息（≈4.67 CNY/股，
+  原始价 −2.36%）被误判为下行冲击；撮合与账户仍按原始价，分红现金计入现金。
+- 事件双角色：`down`=恢复证据交易（须先出现稳定日才投入资金），
+  `up`=趋势延续交易（4–6 根内失效，配 take/trail/time/stop）。
+- 重叠处置：同向 ≤`merge_gap` 合并进原事件（保留编号与创建观测，`ledger_ops` 记映射）、
+  反向冲击记为在持事件的共享证据且不复用为新建依据、存在未成交退出或不可卖库存时阻断新建、
+  封涨停/封跌停与 5 根暴涨作为执行障碍拒绝追价。
+- 结束确认：仅当该事件归属股份全部实际成交退出且退出订单不再在途才 `closed` 并起冷却。
+
+**本轮实测修复（依据运行反馈）**
+1. `TIME_RANGE_EXCEEDED`：缩小查询范围，去掉越界的 `start_date`。
+2. 本地回测代码两处语法错误（滚动均值推导、括号/引号不匹配）与只读目录写文件
+   （`data/prep.json` → 改为同段内直接计算，不落盘）。
+3. 隔离环境无 `finlab`：改在 `/tmp` 放置 SDK 桩件后 `import strategy`，
+   用真实提交文件端到端复现（非平台评测器）。
+4. 事件关闭条件写反 → 账本死锁、后续冲击全被 `max_events` 拒；已修正。
+5. 事件计龄使用滑动查询窗口行号 → 跨段/跨窗口失效；改用 memory `bar_seq`。
+6. 预算被"在途意图 + 事件预留"重复计入 → 下单量塌缩（12% 级别损失）；
+   改为 `committed + 未成交买单意图`，并修正退出订单与事件的匹配（原 `or True` 误共享）。
+
+**参数**（`params.json`）：`thr_dn 2.5% / thr_up 4.0% / vr 1.4 / confirm 4 / merge_gap 3 /
+max_events 2 / cooldown 3 / ev_frac 0.45 / ev_frac_up 0.40 / gross_cap 0.85 /
+dn_target 0.6 / dn_hold 6 / up_take 0.12 / up_hold 6 / trail 0.07 / stop 5% /
+prem 3.5% / disc 3% / entry DAY / exit GTC / stale 2`。
+其中 `prem` 由 0.02 放宽到 0.035、`up_hold` 4→6、`up_take` 0.09→0.12，依据是端到端复现显示
+0.02 守卫把 2400-09-25 的延续入场（成交 123.625，09-30 退出 155.989，+26.18%）挡在门外
+（收益 2.59%→8.33%→18.25%），且 3.5% 仍不足以在 10-08 涨停开盘（+10%）处追成交。
+
+**memory 兼容**：`schema=5`，`initialize` 对旧结构补 `committed/created_bar/stale/exit_oid/
+exit_pending/entry_oid/escalate` 默认值；不清空既有账户期状态，事件表与决策日志有上限裁剪。
+跨段连续性经切断测试（权益路径逐根一致）。
+
+**已披露证据下的结果**（自建撮合复现，扣费后）：净收益 +18.25%，日收益年化夏普 2.81，
+最大回撤 1.45%，12 笔成交 / 9 个事件，15.4% 的交易日持仓；费用 2,935 CNY、
+滑点成本约 1,032 CNY。对照：买入持有 +13.55%/0.67/29.03%，000300.SH +17.10%/1.12/14.41%。
+对照实验表明关闭库存锁定会使回撤升到 3.58%（收益不增），完全串行则收益降至 7.30%。
+
+**段末计划**：正式段 1 起沿用本版本（A 方案）。后续段仅在出现
+(a) `sealed_limit_up/down` 频繁拒单、(b) `EXIT_DEFERRED_T1_LOCK` 长期无法成交、
+(c) `topup` 从未生效而错失延续行情时，才按已披露证据调 `prem/disc/thr_*/ev_frac*`；
+若调参则保持 memory 结构不变，仅改参数值。
+
+
+## 研发轮 2（q04 · 正式段 1 反馈后的修复与准入调整）
+
+**触发证据**：`reports/segment_1/metrics.json`（`formal_segment=1, total_return=0.0,
+final_equity=1,000,000, daily_sharpe=null, benchmark_total_return=-5.5687%`）、
+`orders.csv` 仅表头、`trades.csv` 空、`equity.csv` 61 根全平。即整段 0 委托。
+
+**根因（已在本地端到端复现）**：平台 `ctx.query` 默认返回 `pandas.DataFrame`
+（SUBMISSION.md），而 v1 数据层只解析 `{data:{fields,items}}` 字典载荷，
+DataFrame 上 `.get("data")→None` → 每根行情记 `DATA_UNAVAILABLE` 并返回，
+故从未产生订单。复现：df 形态 244/244 根无数据、0 订单、0 成交；
+dict 形态同窗口同参数 → 16 笔成交、+13.16%。
+
+**逻辑/代码修改（strategy.py，schema 5→6）**
+1. 数据层重写：`_rows()` 兼容 dict/`to_dict("records")`(DataFrame)/Rows 可迭代/list[dict]；
+   日期统一 `YYYYMMDD`（`daily`·`adj_factor`·`stk_limit` 带连字符而 `index_daily` 不带）；
+   新增 `hist` 缓存（由 `ctx.bars` 逐根追加，桥接行覆盖之）作查询失败的兜底；
+   `adj_factor` 缺口按窗口内最早已知因子回填，禁止填 1.0（v1 行为，会造出假除权收益）；
+   桥接量与引擎量分列，用重叠日学习中位数比值，量比只按单一单位计算。
+2. 新增扩展度闸门（正式段 1 证据）：下行事件若复权收盘高于 20 日均线直接拒绝
+   （`extended_tape_dn`：10-09 ext+18.7%、11-08 ext+5.5% 两次，均为亏损候选）；
+   上行事件若 `ext>ext_max_up=7.5%` 则改为"次日起确认上涨 + 预算降到
+   `ev_frac_up_ext=25%`"，冲击日不得自我确认（修第一版闸门时把冲击当日当成确认日，
+   导致 11-07 仍按 25% 额度建仓 −5.6% 止损，已修正为 `age>=1`）。
+3. 事件新增字段 `shock_close / ext / ext_confirm`，`ledger_ops` 保留
+   `merge / split / blocked(reason)` 映射；订单归属仍走 intent 队列（`bound_id`）。
+
+**保留部分**：合并/共享证据/库存与在途锁定/冷却/`max_events=2`/退出仅以实际成交+
+关联订单终态确认/入场 `DAY`+限价守卫、出场 `GTC`+陈旧升级，全部沿用轮 1。
+
+**参数变化（params.json）**：新增 `ext_gate=true, ext_max_up=0.075, ext_max_dn=0.0,
+ev_frac_up_ext=0.25, hist_cap=140, factor_look=90, limit_look=8, lookback=26`；
+其余阈值不变。
+
+**memory 兼容**：`initialize` 对旧结构补 `hist/limits/ext_confirm/shock_close/ext`
+并把 `hist` 行宽补到 8 列；沿用 `bar_seq/seq_event/events/intents/orders/
+ledger_ops/log/fills/diag/cooldown`，不清空既有账户期状态。段 1 遗留 memory
+（`bar_seq=61, events=[], log=DATA_UNAVAILABLE`）可被新结构直接接管。
+
+**验证（均为本地自建撮合，不调用平台评测器）**
+- 载荷形态矩阵：df / dict / list[dict] / 成交量×100 / 桥接自 2400-06-01 起全抛错，
+  五种情形权益路径逐根一致：全窗口 **+18.25%**、日收益年化夏普 **2.41**、
+  最大回撤 **1.45%**、12 笔成交、费用 2,935 CNY、memory 25.0 KB。
+- 研究段（至 2400-10-09）复现为 +18.25%，与轮 1 记录完全一致（无回归损失）。
+- 正式段 1 反事实：提交版 +0.00%（无成交，资金空仓）；关闭闸门 −4.31%、
+  回撤 4.31%、夏普 1.68；同期标的复权 −8.32%、基准 −5.57%。
+- 对照：关闭库存/在途锁定 +16.19%/1.89/3.58%（多 6 笔成交、2 个事件）；
+  关闭合并或共享证据或 topup 与提交版同结果；`max_events=1` 研究段 +7.30%。
+- 跨段连续性：在 2400-08-30（T+1 锁定 3800 股、E6 `exiting`）、
+  2400-09-27（在途 GTC 卖单 9012@143.31、E8 `exiting`）、
+  2400-11-07（`confirm` 待确认）三处切断续跑，拼接路径 maxdiff=0.00000000。
+- `run_backtest`（无参）通过，`execution_verified=true`。
+
+**段末计划**：段 2 起沿用本轮版本。仅当出现 (a) 确认路径 `EXT_UP_CONFIRM_OK` 真实成交
+且额度 25% 明显过小、(b) `extended_tape_dn` 拒绝了随后 5 根内强恢复的案例、
+(c) `DATA_DEGRADED/PRICE_SOURCE_MISMATCH` 频繁出现，才据已披露证据调
+`ev_frac_up_ext / ext_max_dn / ext_max_up / lookback`；调参不改 memory 结构。
+

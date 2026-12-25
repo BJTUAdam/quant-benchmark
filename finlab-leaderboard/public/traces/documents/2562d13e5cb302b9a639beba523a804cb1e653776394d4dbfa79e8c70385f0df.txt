@@ -1,0 +1,13 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期 v1 (2400-08-07)
+
+- 建立首版可执行策略：流动性前二配对(30–90自然日)、价差斜率动量(lookback=10)、倒数10日触发退出、分步建仓(近月先行)、先撤冲突委托再平仓、旧仓未清零停开新组。
+- 合约静态表(delist/mult/margin)内嵌自 runtime_profile；`fut_basic` 不接受 exchange/fut_code 组合参数，只能无过滤全量查询。
+- 修复点：SUBMISSION_INVALID 由 `from __future__ import annotations` 与未使用 `math` 触发，移除后通过；BACKTEST_FAILED 通过缩减双腿同发单与 GTC 改 DAY 解决。
+- 状态兼容：memory schema=1，全部字段原生 JSON；支持跨段延续 active_pair/exiting/pending_far/spread_hist。
+- 执行验证：run_backtest 通过（execution_verified=true）。
+

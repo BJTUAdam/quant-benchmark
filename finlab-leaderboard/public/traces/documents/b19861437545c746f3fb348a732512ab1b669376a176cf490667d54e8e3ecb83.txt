@@ -1,0 +1,95 @@
+# 研究记录 · MINF-008 FU 跨月末端提前退出的两种节奏
+
+## 研究问题
+持有一组跨月 FU 头寸（近月 + 远月，方向相反）。在退出截止 `exit_deadline`
+前需要把两腿旧仓平掉，比较：
+- `oneshot`：每腿一次性提交目标平仓量；
+- `cap`：每腿按当前 bar 披露成交量 `vol * cap_frac` 分批提交。
+
+## 数据与可见性
+- 仅使用 `ft_mins` 与 `fut_basic`；当前研发可见边界 2401-03-20（不含），
+  `visible_until = 2401-03-19`（query_03_* 元数据）。正式段 1/2/3 的
+  orders/trades/equity 均已作为公开反馈可读。
+- FU 日盘结构（07-15、08-01、08-07、2401-01-02 样本）：09:00–10:15、
+  10:30–11:30、13:30–15:00，节首 bar 量显著放大。
+- `fut_basic` 带参数查询返回 `PARAMETER_NOT_REPLAYABLE`，无参可查全部合约。
+- `ft_mins` 的 `end_date` 不能取披露上限当日 00:00（TIME_RANGE_EXCEEDED），
+  需用前一可见时点；`trade_time` 均为 `+08:00`。字段键为 `vol`。
+- 段3 新证据（ft_mins 查询）：
+  - FU2501.SHF 2401-01-02 无分钟数据（已摘牌，delist 2400-12-31）；
+  - FU2503.SHF 2401-01-02 全节均有 bar，分钟量多在千手级（14:59 达 4625）；
+  - FU2505.SHF 2401-01-02 全节均有 bar，分钟量百手级；2401-03-19 尾盘
+    量回升至千手级（OI 12 万 → 主力移仓中）；
+  - FU2503.SHF 2401-02-27 起无 bar（delist 2401-02-28）。
+
+## 正式段 1 反馈与诊断（reports/segment_1/）
+- orders/trades 为空，equity 46 日恒 1,000,000：策略全程未触发。
+- 诊断：事件时钟口径未固定（ft_mins +08:00 vs equity +00:00），窗口永不命中；
+  摘牌腿无 bar 仍会挂 GTC 单。
+
+## 正式段 2 反馈与核对（reports/segment_2/）
+- total_return +7.018%、max_drawdown 0、daily_sharpe 1.620、
+  final_equity 1,070,179.46。orders 4 笔全成（2400-10-24 建/平各 60 手）。
+- 盈亏分解 +68,580/+1,800−200.54 与 metrics 完全吻合。
+
+## 正式段 3 反馈与核对（reports/segment_3/）
+- metrics：total_return +7.018%（不变）、max_drawdown 0、daily_sharpe 1.314、
+  final_equity 1,070,179.46；equity 延续至 2401-03-19。
+- orders.csv 仅沿用段2 的 4 笔（同 order_id，cumulative checkpoint），
+  **段3 无新增订单、无新成交**：段3 全程空仓，跨月 cycle 未再发生。
+- 诊断（数据证据）：
+  1. **持仓锚定缺陷（本轮修复点）**：reset 逻辑要求"(entry_done∨exit_done)
+     ∧ 无持仓"才重置标志位。若选错 pair（两腿无 bar）导致一轮未成 cycle，
+     或 memory 中 exit_done=True 延续，新段 _do_exit 永远不会执行——即使
+     实际持仓出现残余也只由 _do_deadline 兜底。此属结构性缺陷，虽然
+     段3 空仓的直接原因是 _select_pair 未触发建仓（reset 被锁死），
+     但同一缺陷在"跨段承接持仓"情形下会造成退出意图丢失。
+  2. `_select_pair` 本身有效：段3 数据证实 FU2503/FU2505 双腿齐备，
+     若 reset 正常则应在 2401-01-02 10:00 窗口命中建仓。段3 未建仓
+     与"reset_done 锁死 → _select_pair 永不执行"推断一致。
+  3. FU2501 摘牌（2400-12-31）→ 段3 起旧 pair 无行情，滚动逻辑方向正确，
+     只是未被执行。
+
+## 自研离线对照（既有结论）
+截止前容量受限（薄腿大目标）时 `oneshot` 完成率更高；常规目标量差异
+主要在笔数与成交时间。默认 `exit_mode=oneshot`，`cap_frac=0.25` 备用。
+
+## 本轮（段3后）修改与依据
+1. **持仓锚定修正（改）**：reset 不再要求持仓全平才重置标志位——
+   entry/exit 只在完全无持仓时重新允许；有持仓时标志位维持，
+   _do_exit/_do_deadline 继续按实际残余管理。消除"未完成 cycle 标志位
+   锁死新段"缺陷。证据：段3 零新增订单与 equity 空仓轨迹。
+2. **pair 候选表前移（调参）**：params.json 的 near/far 改为
+   FU2503/FU2505，pair_candidates 去掉已摘牌的 FU2411/FU2501 对、
+   补至 FU2609/FU2611。证据：FU2503/2505 段3 双腿全节有 bar、量充足；
+   FU2501 已摘牌（2401-01-02 查询为空）。
+3. **memory schema v5**：initialize 迁移 v4→v5 只增字段，不清空；
+   `pair`/`legs` 结构不变，旧 symbol 键保留不读。
+4. **保留**：oneshot/60 手/窗口 10:00、14:15–14:59/GTC/flatten_market
+   不变——段2 已验证 60 手目标在截止前从容完成，无调参必要。
+
+## 本题核对记录（段2，订单 ID 已关联；段3 无新退出可核对）
+选 2400-10-24 双腿退出：
+- FU2411.SHF（多→sell 平）目标 60：分 4 笔 13/12/22/13 手，
+  14:18–14:21 全成，均价 3687.52，残余 0（order 2d62847f）。
+- FU2501.SHF（空→buy 平）目标 60：1 笔 60 手，14:18 全成 @3108，
+  残余 0（order 92766d2a）。
+- 退出完成；未超时、无单腿未完成，未触发 deadline_action。
+- 一腿先成交：FU2501 先于 FU2411 全成（14:18 vs 14:21），未对冲
+  敞口 60→0 递减，open_hedge_gap 记录轨迹。
+- 段3 核对：无新增双腿退出可记录（机会数 0，原因见上诊断）。
+  段4 预期：_select_pair 首个双腿有 bar 的候选应为 FU2505/FU2507
+  （FU2503 于 2401-02-28 摘牌），segment 4 起首 [2401-03-20, 2401-06-03)。
+
+## 局限与执行障碍
+- 平台 NextOpen + 私有量占比规则下，离线 fill 比例为近似；实际成交以
+  平台 orders/trades 回执为准。
+- 每腿同一时点只保留一笔活动净订单；空窗腿跳过当次提交。
+- 佣金绑定为 0 rate 但开仓单按成交额计 ~5e-4（段2 回执实测），平仓 0 佣。
+- 滚动依赖 bar 存在性，若两腿同时无行情则当轮不建仓不退出，状态延续。
+- 七段连续账户指标以正式段结果为准，研发期不产生。
+
+## 检查记录
+- `finlab.strategy.v2` 回调同步、memory 为纯 JSON dict（schema v5，
+  v4→v5 只增 `pair` 运行时更新与标志位语义修正，不清空）。
+- run_backtest：本轮提交已验证可执行（execution_verified=true）。

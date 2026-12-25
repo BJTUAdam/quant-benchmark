@@ -1,0 +1,194 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## R1 — 研发期首版（正式段未运行）
+
+### 交付
+
+- 写入 `strategy.py`、`params.json`、`RESEARCH.md`；保留 `backtest.py` 官方 `finlab.sdk.launch` 入口。
+- `run_backtest` 无参执行通过两次：一次首版接口，一次残余处置/撤单逻辑修正后。该验证只确认可运行，不给出平台研究期收益指标。
+
+### 数据与查询修正
+
+- 使用 `fut_daily` 查询 `FU2409.SHF`、`LU2409.INE`、`FU2410.SHF`、`LU2410.INE` 在披露范围 `[2400-01-02, 2400-08-08)` 内的日线。
+- 初测 `start_date=24000101` 触发 `TIME_RANGE_EXCEEDED`；改为 `start_date=24000102` 后成功。未通过换接口、省略日期或修改 URL 扩大范围。
+- 关键 request_id：
+  - FU2409: `2bcd67b115bc4777a96d0bc376c7bbe7`
+  - LU2409: `124dd19cc14b48958df208677aa4e5ee`
+  - FU2410: `7e59a21b060c4c7d9a9eeebb27a451cb`
+  - LU2410: `7fa25972efd9415296b794d906a132a3`
+  - 24000807 当日快照: `48e752450b1f4fa3948a598d8ae7cb04`
+
+### 策略逻辑决定
+
+- 交易范围限定为 `runtime_profile.json` 已绑定的 FU/LU 真实挂牌合约；连续合约/品种池代号不下单。
+- 组合信号采用同到期月 FU/LU 价差的 MA(3,10) 短线趋势，而非均值回归；研发对照中后者在已披露窗口多数亏损。
+- 每腿分别记录 `market_state`（有量/零量/缺行/到期/未知）与 `match_evidence`（confirmed/confirmed_unavailable/unknown）。
+- 下单前若必要腿缺行、零量或资格未知，暂停新增组合并继续管理旧仓。
+- 合法提交后若出现单腿先成交：登记未对冲手数、剩余委托、提交 bar_seq 与处置状态；暂停新增组合，先撤/等待再关闭残余。
+- 默认 `mode=confidence`、`required_confidence=4`、`max_pending_bars=3`、`wait_days=2`。等待方案保留为参数切换。
+
+### 两方案对照依据
+
+- 相同行情范围、初始资金 1,000,000、每腿 2 手、费用 0、风险上限和 MA(3,10) 信号。
+- FU2410/LU2410：
+  - 置信度门槛：净收益 1.046%，Sharpe 2.247，最大回撤 0.2725%，1 次单腿先成交，1 次撤单，残余暴露 1 天，下单前暂停 10 次。
+  - 等待时间：净收益 1.116%，Sharpe 2.194，最大回撤 0.2723%，本地未触发撤单/单腿事件，残余 0 天。
+- FU2409/LU2409：
+  - 置信度门槛：净收益 0.780%，Sharpe 1.583，最大回撤 0.4096%，1 次单腿先成交，残余 1 天。
+  - 等待时间：净收益 0.760%，Sharpe 1.326，最大回撤 0.4097%，残余 3 天。
+- 选择置信度门槛作为首版：对主候选 2410 的 Sharpe 略优且更符合题目对日线缺失/单腿成交的风险处置目标；对 2409 降低 Sharpe 与残余暴露。
+
+### memory 兼容
+
+- schema=1，顶层 dict。字段有界：`spread_hist` 最大 160，`diagnostics` 各类最大 40，`orders` 最大 80，`last_trades` 最大 50。
+- 数值转 Python `int/float`，日期转字符串；缺失值使用 `None`。
+- `initialize` 只 `setdefault`，不清空跨段现金、持仓、未完成订单和旧 memory。
+- 若重启后丢失 `pending_pair` 但存在持仓/未完成订单，会从真实账户与 active order 保守重建 `residual/closing` 状态，下一根 bar 优先处置，不新增组合。
+
+## R2 — 正式段1 反馈后的逻辑修复与调参（依据已披露证据）
+
+### 使用的已披露证据
+
+- `reports/segment_1/metrics.json`：-0.3821% / 日收益年化夏普 -1.4339 / 最大回撤 -0.8584% /
+  期末权益 996178.97。
+- `reports/segment_1/orders.csv`、`trades.csv`：42 笔委托的 created_at/updated_at/成交量与费用。
+- `reports/segment_1/equity.csv`：46 个交易日权益，用于校准记账口径。
+- 新披露区间内 `fut_daily`：`data/query_01_001~006.json`（FU/LU 2410、2411、2412 全区间日线）。
+
+### 改逻辑（1）：修复 pending 误重建导致的强制平仓
+
+- 现象：段1 中每笔开仓约 2 根 bar 后即被平仓（08-14 开仓 → 08-16 提交平仓 → 08-19 成交 →
+  08-19 提交开仓 → 08-22 提交平仓 …），信号实际失效。
+- 定位：`on_bars` 的"memory 丢失 pending_pair 时保守重建"分支把**已两腿对冲**的仓位也登记为
+  `residual`，下一根 bar 无条件 `_submit_close`。本地重放该行为得 -0.20% / Sharpe -0.85 /
+  回撤 -0.71%，与平台 -0.38% / -1.43 / -0.86% 同号同量级。
+- 修复：只有存在未对冲残余（`abs(fu_qty+lu_qty)>0`）或仍有未完成委托时才进入处置状态；
+  已对冲且无挂单交由信号与到期规则管理，并记 `diagnostics.disposal: hedged_carry` 便于复核。
+
+### 改逻辑（2）：入场加死区与"不追极端价差"门槛
+
+- `entry_band_k=0.5`（MA 差相对 `band_window=60` 日标准差的死区），`exit_band_k=0.0`（回到零轴另一侧才退）。
+  原因：段1 中 `MA3-MA10` 常落在 ±35 点内，属刀口信号，任何一腿缺行都会改变决策。
+- `chase_block_z=1.1`、`chase_window=60`：价差已在拟交易方向偏离 60 日均值 1.1σ 以上时不新增，
+  记 `pre_pause.reason = chase_block_z_*`。这是把 B 段（段1 区间）由 -0.50% 变为 +0.17% 的主要因素，
+  且在 `thr_k 0.0/0.3/0.5/0.8 × chase_z 1.0/1.2` 整片区域方向一致，故取平台中值而非最优点。
+- 同口径对照（收益/夏普/回撤）：A 研发窗 +0.76%/1.82/-0.39%，B 段1 窗 +0.17%/0.88/-0.47%，
+  C 全区间 +0.93%/1.51/-0.71%；R1 的 MA(3,10) 无死区在 B 窗为 -0.54%/-1.75/-1.26%。
+
+### 改逻辑（3）：分腿成交后改为"证据型等待"
+
+- `evidence_wait=true`、`max_pending_bars=5`：挂单腿当日仍有合格日线证据（有量且 streak≥4）→ 继续等待；
+  缺行/零量/streak 不足或到期临近 → 立即撤单，下一根 bar 关闭残余；处置完成前一律暂停新增组合。
+- 与"纯等待时间"方案的同区间对照（压力撮合：开盘量 <2000 手不予成交）：证据型等待
+  +1.45% / Sharpe 2.06 / 回撤 -0.71% / 撤单 3 / 单腿事件 3 / 残余 12 天；
+  纯等待 2 根 bar +1.07% / 1.62 / -0.71% / 撤单 5 / 单腿 5 / 残余 11 天；
+  纯等待 3 根 bar +0.31% / 0.54 / -0.72% / 撤单 5 / 残余 15 天。
+  正常撮合下证据型等待与基线逐日等价（不改变行为）。
+- `mode=wait` 与 `wait_days` 保留为可切换参数，便于后续段用新披露行情复验两方案。
+
+### 真实分腿成交核对（补正 RESEARCH.md §8 的订单 id 书写）
+
+- 2400-09-25 开空组合：FU2411 sell 2 @2850，订单 `8969a05c-88f7-4d74-81a6-4feb51ac9dba`；
+  LU2411 buy 2 @4150，订单 `3b0833b9-4072-4e7a-9fb1-f868bab64daa`。
+- 2400-09-30 18:00 提交平仓组合：LU2411 sell 2 订单 `a3b5c117-9ceb-4097-a7c9-7d539dfefd4f`
+  于 10-08 成交 @4415（成交 `19aaffe6415747819cf93e0adfff44a3`）；
+  FU2411 buy 2 订单 `f0673a8d-624d-4981-9670-627c6312c057` 10-08 涨封未成交（当日 OHLC 均为 3050，
+  前收 2831），10-09 成交 @3145（成交 `5c179b75153949988df74934a37242f6`）。
+- 期间未对冲残余 2 手（等于题面 2 手上限），10-08~10-09 未提交任何新增组合；
+  账户回到中性后于 10-10 提交新 pair（`cc67bba4-dc3e-4611-99be-c0ef371a0ab9`、
+  `8faabca7-c86c-46e0-9b40-e04cfc2b41b7`，10-11 成交）。
+
+### memory 与账户兼容
+
+- schema 仍为 1，顶层 dict；沿用 `target/last_target/legs/spread_hist/hist_last_date/
+  loaded_target_key/history_status/pending_pair/orders/bar_seq/last_bar_date/prev_bar_date`。
+- 新增只读诊断键 `diagnostics.disposal`（有界 40 条，记录 recovered / hedged_carry / submit_entry /
+  submit_close / cancel_after_single_leg / evidence_wait / refresh_disposal_order）。
+  旧 memory 缺该键时由 `initialize` 的 `setdefault` 补建，不覆盖已有现金、持仓、未完成订单与旧记录。
+- `pending_pair` 字段与取值不变（`waiting/residual/closing`、`dir/size/submit_date/submit_seq/
+  fu_order_id/lu_order_id/single_logged/reason`），因此段1 遗留的 `closing` 状态与仍有效的 GTC
+  委托可被段2 直接承接；已发生的成交与记账不做回溯修改。
+- 数值仍转 Python `int/float`，日期为字符串，缺失用 `None`；诊断数组有界，避免 MEMORY_NOT_JSON_SAFE
+  与回调超时（每 bar 最多 1 次历史查询 + O(160) 计算，指令数 ≤4）。
+
+### 验证
+
+- 修改 `strategy.py`、`params.json` 后执行不带参数的 `run_backtest`：通过（execution_verified=true）。
+  该验证只确认可运行，不披露平台研究期收益。
+- 记账口径已用段1 真实 `trades.csv` 对 `equity.csv` 逐日复算：46/46 天一致，末值 996178.97 相符。
+
+### 风险与下段计划
+
+- 段2 起若继续出现分腿成交，`diagnostics.single_leg`/`disposal` 会给出真实订单 id 与处置理由。
+- 若后续段 LU 近月持续缩量至 `min_volume` 以下，入场会被证据门槛挡住而使账户长期接近空仓；
+  这属于"按证据停开"的预期行为，宁可在段末再依据披露数据调整 `required_confidence/min_volume`。
+- 参数含段1 样本内选择成分，正式段沿用同版本而非继续寻优，避免对单段行情过拟合。
+
+
+## R3 — 正式段2 反馈后的逻辑更换（依据已披露证据）
+
+### 使用的已披露证据
+
+- `reports/segment_2/metrics.json`：累计 -1.1784% / 日收益年化夏普 -2.7737 / 最大回撤 -1.2006% /
+  期末权益 988215.94（段2 段内 -0.799%，即 -7963.03）。
+- `reports/segment_2/orders.csv`、`trades.csv`、`equity.csv`：段2 共 12 笔新委托（6 笔往返），
+  5 笔亏损，最大单笔 -3140 / -2660；2400-12-12 起权益恒为 988215.94（整段空仓）。
+- 新查询 `data/query_02_001~008.json`（FU/LU 2412、2501、2502、2503 在 24000102~24010101 的日线）：
+  LU2501 在 24001227/24001231 的 vol = 4/2 手；LU2412 自 24001128 后无日线行（FU2412 有到 24001129）；
+  每个 pair "两腿同时中位量≥1000 手" 的窗口只有 51~74 个交易日。
+- 本轮 8 次 `fut_daily` 查询全部在已披露范围内，无 `TIME_RANGE_EXCEEDED`、无审计故障。
+
+### 决定：更换信号来源（改逻辑，非调参）
+
+- 段1 用 R1 代码亏 -0.382%，段2 用 R2 代码亏 -0.799%，两段方向都不对；本地重放在同一规则下
+  对段2 给出 +0.44%，与平台只差 1~3 根 bar 的入场时点（重放复现了平台 6 笔往返的方向与合约对）。
+  结论：单 pair 的 MA(3,10) 价差信号是刀口信号，**一腿缺行就把决策换向**，不足以承载本题的组合交易。
+- 结构检验（`run_research`）：各 pair 价差高度共线（pair 日变动 sd 47.1，因子部分 sd 34.7，
+  corr +0.534）；因子 20/30 日动量对未来 20 日变动 corr +0.297/+0.334，5~10 日为负。
+  → R3 方向判定改为 **当日两腿均有正量行的若干 pair 价差中位数** 上的 MA(10)&MA(20) 双投票 + 死区。
+- 同口径对照（区间/资金/费率/风险上限相同，重放）：R3 因子规则 W1 +0.57/+1.5、S1 +1.31/+2.3、
+  S2 +0.54/+2.0、连续 ALL +0.44/+0.7，回撤 -0.35%、往返 9 笔、一根 bar 的时序扰动跨度 0.6pp；
+  R2 规则对应 S1 -0.14/-0.3、ALL +0.39/+0.4、回撤 -0.85%、往返 24 笔、跨度 0.8pp。
+- 参数平台性：`band_k 0~1.0 / min_pair_volume 300~8000 / required_confidence 2~6 /
+  close_days 5~20 / max_days 120~200` 结论一致；唯一敏感项 `min_calendar_days_to_expiry`
+  （20/25 天使 S1 降到 +0.17%、S2 转负；40 天使往返 9→29 笔、回撤 -0.84%），按题面口径取 30 天。
+
+### 改逻辑（2）：取消追价拦截 + 新增撮合量证据
+
+- `chase_block_z` 置 0：段2 该拦截使 12-12~12-31 整段空仓，错过价差 -867→-583 的趋势段，
+  代价大于收益（重放中把 chase 打开到 2.5 也使 ALL 由 +0.44% 降到 +0.10%）。
+- 新增 `min_pair_volume=1000`（近 5 个有效行中位量，两腿都要满足）作为撮合资格证据：
+  直接针对 LU 近月量塌缩（LU2501 在 24001231 只有 2 手）导致"提交后单腿等待"的执行风险。
+
+### 改逻辑（3）：处置状态看门狗
+
+- R2 中 `residual/closing` 一旦因容器重启或回调乱序丢失订单归属就会长期占用状态、
+  整段暂停新增。R3 在处置状态滞留超过 `max_pending_bars` 时撤旧单、按真实持仓重发平仓并重置计时，
+  记 `diagnostics.disposal.kind=refresh_disposal_order`（含 stale_ids、unhedged 手数）。
+
+### memory 与账户兼容
+
+- schema 仍为 1，顶层 dict；沿用 `target/last_target/legs/spread_hist/hist_last_date/
+  loaded_target_key/history_status/pending_pair/orders/bar_seq/last_bar_date/prev_bar_date/diagnostics`
+  与 `pending_pair` 的全部字段与取值，段2 遗留的未对冲残余、GTC 委托与记账可被段3 直接承接。
+- 新增键 `phist`（各 pair 价差历史，每 pair ≤90 条 [date, spread]，最多 12 个 pair）、
+  `seeded`、`factor_last`、`factor_len`、`pair_list`；`legs[sym]` 新增 `vol_hist`（≤6 个浮点）。
+  全部为 dict/list/str/int/float，缺失用 None，无 NaN/Infinity，旧 memory 缺键由
+  `initialize` 的 `setdefault` 补建，不清空现金、持仓、未完成订单与旧记录。
+- 每根 bar 的开销：`ctx.bars` 免费更新各腿证据与价差序列；只在冷启动/换月时最多
+  `seed_pairs_per_bar`(=1) 个 pair 做 2 次 `fut_daily` 查询，信号计算 O(90)，
+  指令数 ≤4，降低 `STRATEGY_CALLBACK_TIMEOUT` / `ENGINE_OUT_OF_MEMORY` 风险。
+
+### 验证与遗留
+
+- 修改 `strategy.py`、`params.json` 后不带参数执行 `run_backtest`：**通过**（execution_verified=true）。
+  该验证只确认可运行，不披露平台研究期收益。
+- 重放对照的局限：R3 的量门槛使重放中不再出现分腿成交（机会数 0），因此"置信度门槛 vs 等待时间"
+  仍沿用 R2 轮同区间压力对照 + 段1 真实涨封回执作为依据，`mode=wait/wait_days` 参数保留待复验。
+- 风险：因子规则在段2 区间（S2）为 +0.54%，但若后续段出现因子反转滞后（如 n=20 在 10 月底滞后
+  导致 -0.28%），单段仍可能小幅亏损；已把 `signal_lookbacks=[10,20]` 设为双投票以降低单一滞后，
+  段3 起用新披露行情复核，不再继续寻优。
+

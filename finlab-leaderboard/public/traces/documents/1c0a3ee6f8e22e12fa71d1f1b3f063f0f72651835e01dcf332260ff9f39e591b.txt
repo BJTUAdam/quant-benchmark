@@ -1,0 +1,130 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 第 1 轮 · 首版交付（研发期，段 0，虚拟时间 2400-01-02~2400-10-09）
+
+### 依据的已披露证据
+- `daily`/`adj_factor`/`stk_limit` 各 183 根日线（2400-01-02~2400-10-09，披露区间 `[2400-01-02, 2400-10-10)`），`trade_cal`(SZSE) 183 个交易日与 bar 一一对应，`index_daily`(000300.SH) 作基准。
+- 首次查询使用显式 `start_date=24000101/end_date=24001009` 返回 `TIME_RANGE_EXCEEDED`（`FINLAB_TIME_RANGE_EXCEEDED`）；随后改为**不带日期**的契约内查询（服务端只返回当前有效范围）后成功，未再出现越界。研究记录已按此口径说明。
+- 冲击样本：−2.0%/1.25× 阈值为 7 次（04-08、06-11、06-13、08-26、08-28、09-13、10-09）；样本过小，阈值刻意保持最宽档，不做过拟合收紧。
+- 公司行为：`adj_factor` 于 2400-07-12 变化（18.415→19.0986）；信号用复权收益，撮合/记账用原始价。
+
+### 本轮决定
+- 从空仓模板改为事件驱动均值回复策略：价量冲击建事件 → 同簇创新低则合并加仓、未创新低或预算满则重复参与不加资金 → 恢复目标减半止盈 → 趋势跟踪/MA10 失效/事件级止损/持有期限退出 → 冷却 5 日。
+- 参数（`params.json`，全部 JSON 有限数值）：`shock_ret=-0.02`、`vol_ratio=1.25`、`merge_gap=5`、`new_low_tol=0.005`、`rec_frac=0.5`、`stop_pct=0.06`、`max_hold=12`、`run_extra=10`、`trail=0.06`、`base_frac=0.30`、`add_frac=0.10`、`event_cap=0.50`、`gross_cap=0.70`、`max_events=2`、`max_legs=3`、`cooldown=5`、`entry_expiry=2`。
+- 同窗口同成本对照：事件策略 +5.18%/夏普1.15/MDD3.35% vs 买入持有 +8.59%/0.49/31.57% vs 指数 +16.82%/1.10/14.41%（研究镜像口径，非平台结果）。参数族 9 组扫描无符号翻转。
+
+### 执行的检查
+- `run_backtest`（不带参数）返回 `execution_verified=true`。
+- 研究脚本两次 `LOCAL_COMMAND_FAILED`：一次为残留未定义变量 `ledger`，一次为 diag 映射缺 `"TRIM"` 键，均为研究代码笔误，已修复；另有一次研究沙箱拒绝导入策略文件做评估（`run_research` 只允许数据分析），改为"镜像决策顺序的自写回测器 + 平台执行验证"两条独立路径。
+- 代码审查后修掉三处执行期风险：止损与新开/加仓同日冲突（增加 `ENTRY_BLOCKED`）、无对应 intent 的孤儿成交改为归属最近活动腿并留痕、`available_positions` 缺字段时回退为持仓以免库存永久锁定。
+
+### memory 结构（schema=1）
+新增键：`bar_seq, hist(≤130 根), events, lots, pending(intent 队列), next_event_id/next_leg_id/next_intent_id, cooldown_until_seq, fill_queue, orders(≤24), diag, log(≤100), case(≤60 步), cases(≤12), snap, last_bar_date`。
+全部为 JSON 安全类型（int/float/str/bool/list/dict/None，无 NaN/Inf），`initialize` 只 `setdefault`，不覆盖既有状态，可跨段延续现金/持仓/未完成订单/事件台账。
+
+
+
+## 第 2 轮 · 依据正式段 1 回执修逻辑 + 调参（研发期，段 1 反馈后，可见区间 `[2400-01-02, 2401-01-06)`）
+
+### 依据的已披露证据
+- 正式段 1 回执 `reports/segment_1/`：`total_return -0.08195`、`max_drawdown -0.08195`、`daily_sharpe -5.853`、
+  `final_equity 918,050.94`、基准 `-0.055687`（账户窗口自 2400-10-10 起算，与 000300.SH 3997.79→3775.16 一致）、
+  12 张订单 / 13 笔成交（含订单 ID，见 RESEARCH.md §8.1）。
+- 新增可见数据：`daily`/`adj_factor`/`stk_limit` 各 244 条（2400-01-02~2401-01-03，`visible_until=2401-01-05`），
+  `index_daily` 244 条（日期格式为 `24010103`，已归一化）；真实冲击 11 次，其中重叠簇 3 组。
+- 回执给出的关键对照：段 1 的 9 个下单决策日 = 窗口内"量比≥1.25"的 9 天，其中 5 天是上涨/微跌日
+  （+7.27%、+2.91%、+2.29%、+1.62%、−0.83%），说明运行时冲击条件退化为"放量即买"。
+
+### 本轮决定（改逻辑 + 调参，保留事件骨架）
+- **F1 收益口径自检**：复权因子仅在两日齐备且比值合理时参与；复权收益与原始收益差 >2% 记 `DATA_GUARD`，
+  收益越出 ±15% 记 `DATA_SUSPECT`，两者都不出信号；复权因子缺失时退回**原始收益**（不再默认 1.0）；
+  规范价量序列存入 `memory["px"]` 并自愈补全。
+- **F2 库存以平台持仓为准**：每根 bar 用 `positions` 与内部台账差额重建成交（价格优先取 `on_trade` 记录价，
+  否则当日开盘 ±2bps），FIFO 归到 intent→leg→event；无对应 intent 的成交记 `ORPHAN_FILL`。
+- **F3 重复参与闸门**：`REPEAT_NONEWLOW` / `REPEAT_CAP` 置 `handled`，当日不得新建事件。
+- **F4 参数**：`max_events 2→1`、`base_frac 0.30→0.22`、`add_frac 0.10→0.08`、
+  `event_cap 0.50→0.40`、`gross_cap 0.70→0.60`；新增 `ret_band=0.15`、`adj_tol=0.02`。
+  未改：`shock_ret -2%`、`vol_ratio 1.25`、`merge_gap 5`、`new_low_tol 0.5%`、`rec_frac 0.5`、
+  `stop_pct 6%`、`max_hold 12`、`run_extra 10`、`trail 6%`、`cooldown 5`、`entry_expiry 2`。
+- 否掉的方案：`MA20>MA60` / `close>MA60` 趋势过滤（研发窗口 +5.18%→+0.36%、全窗口 +0.98%→−3.22%，只对一个窗口有利，属过拟合）；
+  `stop_pct=7%`、`cooldown=8`、`max_legs=1`（与采纳方案相比无改善或更差）。
+
+### 执行与验证
+- `run_backtest`（不带参数）返回 `execution_verified=true`。
+- 研究镜像三窗口（同窗口、同初始资金、同费用滑点、同风险上限）：
+  research +3.69%/夏普1.21/MDD−2.42%（首版 +5.18%/1.23/−3.35%）、
+  seg1 −2.62%/−5.01/−2.81%（首版 −3.86%/−5.38/−4.11%）、
+  full +0.98%/0.28/−4.13%（首版 −1.06%/−0.17/−7.94%）。
+- 缺陷复现：把"当日复权因子视为缺失"写入镜像后，逐笔复现平台 9 个买入腿中的 7 个（日期+成交价一致），
+  镜像 −7.53% vs 平台 −8.19%；700 股 / 900 股两笔异常下单量用 `gross=(持仓+在途)×收盘` 精确复算。
+- 研究脚本一次 `LOCAL_COMMAND_FAILED`：镜像里残留 `exec(open(...))` 动态执行被沙箱拒绝（"研究代码不能动态执行其他代码"），
+  删除后重跑通过；另有自己写的 `adj_bug` 分支因条件写反导致首轮未生效，修正后复现成功。
+
+### memory 结构（schema=2，向后兼容 schema=1）
+- 保留键：`bar_seq, hist(≤130), events(≤24), lots, pending, next_*_id, cooldown_until_seq, orders(≤24),
+  diag, log(≤100), case(≤60 步), cases(≤12), snap, last_bar_date, fill_queue`。
+- 新增：`px`（≤170 个日期的 [close, adj|0, vol, open]，自愈补全）、`recent_fills`（≤8 条，成交价参考）、
+  诊断计数 `data_guard_block / data_suspect / adj_missing / pos_delta_fill / repeat_no_new_event`。
+- `initialize` 只做 `setdefault`，不覆盖既有状态；全部为 JSON 安全类型（无 NaN/Inf/set/DataFrame）；
+  段 2 起账户带 2800 股存量与未完成订单，台账在首根 bar 用持仓差额自动对齐后继续管理。
+
+
+
+## 第 3 轮 · 依据正式段 2 回执 + 新披露行情修执行细节（研发期，段 2 反馈后，可见区间 `[2400-01-02, 2401-04-10)`）
+
+### 依据的已披露证据
+- 正式段 2 回执 `reports/segment_2/`：累积 `total_return -0.0859895`、`max_drawdown -0.0947451`、
+  `daily_sharpe -3.7642`、`final_equity 914,010.4847`、基准 `-0.0777914`、超额 `-0.8198pp`；
+  段内净变动 −0.4402%（918,050.94 → 914,010.48），同期买入持有 −2.18%。全段只有 2 张订单：
+  `bde5737c…` sell 2800 @131.17（01-07，段 1 遗留事件的 `EVSTOP`）、`e40c9daf…` buy 1500 @126.81（04-08）。
+  正式合计（两段）：净 −8.5990%、夏普 −3.764、回撤 −9.4745%；**亏损基本全部产生在段 1 的首版缺陷**。
+- 新增可见数据：`daily`/`adj_factor`/`stk_limit`/`index_daily` 各 305 条（2400-01-02~2401-04-09，
+  `visible_until=2401-04-09`）；复权因子两次跳变（2400-07-12、**2401-01-24**，此前误记为 01-27，本轮实测更正）。
+- 冲击普查（13 次，重叠簇 4 组）：`收盘 > MA20` 的 3 次（10-09、11-08、12-13）**全部未回到 50% 回摆目标**；
+  `收盘 < MA20 且量比 ≥ 1.4` 的 7 次中 5 次 12 日内回到目标。
+- 段 2 内部可复算的缺陷：04-08 开盘买入 1500 股（T+1 锁定、可卖 0），当日收盘 130.76 已高于恢复目标 129.39，
+  卖单被压成 0 后旧代码同 bar 把腿切成 `RUN`，次日可卖 1500 时不再重发减半单 →
+  回执权益恒等式 911,775.4847 = 715,635.48 + 1500×130.76、914,010.4847 = 715,635.48 + 1500×132.25 证实两日无卖出成交。
+
+### 本轮决定（保留事件骨架，修两处逻辑，参数基本不动）
+- **F5 退出意图跨日保留**：新增腿字段 `trim_rem`。`HOLD` 腿触及恢复目标时登记待减半股数（`lot_floor(腿量/2)`），
+  未成交则每根 bar 按 `min(可卖, 待减)` 重发（`TRIM_RETRY`，计数 `trim_retry`），**成交后**才把腿切 `RUN`
+  （`hi` 初始化为当日收盘）。期间风险仍由事件级失效线（各腿止损最高者）承担，腿止损/持有期限照旧生效。
+- **F5-M 一次性迁移**：段 2 遗留的 `RUN` 腿若 `exited==0` 且仍有库存，在首个 bar 补登记待减半意图
+  （段 2 那 1500 股因此会在段 3 首根 bar 重发 750 股减仓）；`f5_migrated` 保证只做一次。
+- **F6 首次参与准入闸门**：新事件只在「收盘 < 自身 MA20」且「量比 ≥ `entry_vr_gate`(1.4)」时开启
+  （`entry_ma_gate=1`、`entry_ma_window=20`）；簇内追加仍用 `vol_ratio=1.25`。被拦时只留痕
+  （`admit_ma_block` / `admit_vr_block` + `case.steps` 的 `ADMIT_MA_BLOCK`），不建仓、不占资金。
+- 未改：`max_events=1`、`base 0.22 / add 0.08 / event_cap 0.40 / gross 0.60`、`shock_ret −2% / vol_ratio 1.25 /
+  merge_gap 5 / new_low_tol 0.5% / rec_frac 0.5 / stop 6% / max_hold 12 / run_extra 10 / trail 6% / cooldown 5 /
+  entry_expiry 2`，以及 F1~F4。
+- 否掉的方案（同成本镜像，`res`/`seg1`/`seg2`/`full` 四窗口）：`max_events=2` → full −1.44%/回撤 −7.33%（重复占用资金，明确更差）；
+  `rec_frac=0.4` → full −3.53%；`stop 5%` → +4.15%/回撤 −3.02%；`base 0.15` → +3.31%（夏普基本不变）；
+  `hold 8/run 6` → +3.78%/回撤 −3.20%；`hold 15/run 14` → +5.22%（单窗口更好但属持有期调参，13 次冲击样本不足以支持）；
+  趋势过滤 `MA20>MA60`/`close>MA60` 继续不采用。
+
+### 执行与验证
+- `run_backtest`（不带参数）返回 `execution_verified=true`（改完 `strategy.py`/`params.json` 后执行一次）。
+- 研究镜像先**对齐第 2 轮记录**（research +3.69%/回撤 −2.42%、seg1 −2.60%/回撤 −2.79%），确认可信后再做对照：
+  本轮采纳配置 `res +3.78%/1.17/−2.42%`、`seg1 0.00%/0.00/0.00%`、`seg2 +0.99%/1.75/−0.44%`、
+  `full +4.80%/1.09/−2.42%`（第 2 轮版本 full +1.99%/0.46/−4.13%）。
+- 稳健性：`entry_vr_gate` 1.30/1.40/1.50、`entry_ma_window` 10/20 结论一致（30 日退化但仍优于无闸门），
+  说明闸门不是刀锋参数；F6 在最早窗口**一次成交都不改**，只拦段 1 的 3 笔高位破位入场。
+- 研究脚本本轮全部正常返回（4 次 `query_data` + 8 次 `run_research`/`run_local_backtest`，无 `LOCAL_COMMAND_FAILED`）。
+
+### memory 结构（schema=3，兼容 schema=1/2）
+- 新增顶层键 `f5_migrated`（0/1）；腿内新增 `trim_rem`（int，股数）；诊断计数新增
+  `trim_retry / admit_ma_block / admit_vr_block / f5_migrate`。原有键与计数全部保留。
+- `initialize` 只 `setdefault`，不覆盖既有状态；迁移由 `_migrate_f5` 在首个 bar 依据"持仓差额重建后的台账"完成，
+  不依赖 `on_trade` 到达顺序；全部值为 JSON 安全类型，各列表均有长度上限。
+
+
+- **F5b 订单归属（自查补充，同日验证）**：卖单意图携带 `[(event_id, leg_id, 股数)]` 计划，成交优先消耗该腿批次、
+  不足才 FIFO 兜底（诊断计数 `leg_directed_fill`）。原因：只用 FIFO 时，两腿事件里"新腿的减半止盈"会吃掉旧腿批次，
+  `trim_rem` 不减反逐日重发 → 多腿事件被超卖；镜像中 E3（L3 1500+L4 500，目标 140.41/136.23）与
+  E4（L5 1800+L6 600）都具备触发条件。修正后 `exited / trim_rem / proceeds / case.steps.plan` 与真实被卖出的腿一致。
+  该改动只影响归属记账与何时转 `RUN`，不改变仓位与风险上限；`run_backtest` 再次返回 `execution_verified=true`。
+- memory 追加：卖出意图新增 `plan` 键；诊断新增 `leg_directed_fill`（其余同上）。
+

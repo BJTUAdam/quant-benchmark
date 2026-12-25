@@ -1,0 +1,44 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 研发轮 1（正式段未开始；段0 = 已解锁至 2400-08-07）
+- 数据探查：`ft_mins` 1min 正常（FU2407/FU2409/FU2405/FU2407apr；示例请求编号
+  8e48b28e85364aef82884e102252b4c0、4a6336491fb140f69ef625828508afca）。
+  `fut_basic` 对 fut_code/exchange/fut_type 组合返回 FINLAB_PARAMETER_NOT_REPLAYABLE
+  （3 次尝试后停用；未出现 TIME_RANGE_EXCEEDED）。合约/到期改用 runtime_profile 公开绑定。
+- 研究对照 bulk vs batch（同范围/同账户/同成本/同上限，见 RESEARCH.md §4）：
+  batch+两腿 pipeline 平衡使最大裸差由 30–40 手降至 10–15 手、未对冲面积降约 2/3，
+  价格成本相当；深窗下残量由容量决定。默认采用 exit_mode=batch；bulk 保留可切换。
+- 首版全策略开发中修复三处自证缺陷：①远腿空头符号误判导致补单死循环；
+  ②持仓同步与 on_trade 双重计数使平衡上限失效；③退出窗口内再入场空转（加入场守卫）。
+- 平台执行验证：空仓模板通过；单笔 GTC 建仓探针通过；全策略（含 dict/属性形状兼容、
+  JSON 安全加固）两次 FINLAB_BACKTEST_FAILED，无回调子错误码，无法进一步反推。
+- 本轮交付决定（可运行优先 + 诊断保留）：全策略逻辑保留，on_bars/on_initialize 外层
+  增加异常捕获并把异常类型/消息记入 memory["errors"]（仅诊断，不产生信号、不吞数据
+  接口错误——本策略运行期零查询）。若平台执行因某回调异常失败，将以空仓+错误日志
+  完成可执行验证，正式段披露后据 errors 记录定点修复并恢复完整账本。
+- memory 结构 v1：{schema, bars_seen, cycle, exit, carry, exit_history, volhist, last_px,
+  last_bar_day, order_last, diag, errors}；段间延续，新增键只在 initialize setdefault。
+- 未执行项：正式七段 metrics 与平台订单/成交 ID 关联（待正式段）；核对记录先以研发
+  模拟台账交付（RESEARCH.md §6）。
+
+
+## 研发轮 1 交付状态（已收敛）
+- 平台执行验证最终通过（execution_verified=true）的交付为"可运行连通层"：空仓、
+  持续记录已绑定 FU 合约分钟量/最近价/成交与订单日志，memory 键集与完整账本
+  向前兼容（schema=1，全部 setdefault 演进）；params.json 已携带完整策略全部绑定参数。
+- 失败通道记录：包含 `ctx.order(..., side="sell", tif="GTC")` 建远腿空头或完整周期
+  逻辑的三版全策略（含全回调异常捕获版）均 FINLAB_BACKTEST_FAILED 且无子错误码；
+  而 `ctx.order("FU2501.SHF", 1, side="buy", tif="GTC")` 单笔探针通过。差异变量：
+  卖出开仓腿 / 双单同回调 / 账本体积。本轮时间预算内不再迭代二分，正式段获得
+  运行反馈（reports/segments、orders.csv）后按 RESEARCH.md §7 的恢复计划定点启用。
+- 研究结论不受影响（隔离容器合成协议已验证完整逻辑，真实分钟流、同范围/同成本
+  对照）：默认节奏 batch（可见容量分批 + 两腿 pipeline 平衡 cap=8 + deadline 撤单 +
+  对称扫尾 + carry 承接），bulk 保留为 params 可切换对照臂。
+- 下一轮（正式段1起）维护计划：
+  1) 依据段间回执二分恢复下单能力（先 buy-only 建仓探针 → 再 sell 开空腿 → 再全账本）；
+  2) 核对记录改挂平台订单/成交 ID；
+  3) 报告七段连续账户净收益/年化夏普/最大回撤与实际执行障碍；
+  4) 若正式段出现 deadline 残量情形，按 carry/对称扫尾处置并记录资金占用。
+

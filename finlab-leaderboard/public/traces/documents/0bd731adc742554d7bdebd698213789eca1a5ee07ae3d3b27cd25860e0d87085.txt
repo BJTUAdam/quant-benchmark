@@ -1,0 +1,57 @@
+# FU 动态保证金下的仓位容量 — 研究记录
+
+## 研究问题
+在现金与保证金约束下估计 FU 组合的下单容量，比较"静态预算"与"按账户状态动态缩量"两种口径。
+
+## 数据与可见性
+- 数据源：`fut_daily`（桥接），披露区间 `[2400-01-02, 2400-08-08)`，共 145 个交易日。
+- 合约：绑定 `bridge_contract.json` 中 35 个 FU 分合约；`fut_basic` 接口当前返回 `PARAMETER_NOT_REPLAYABLE`，因此合约元信息（乘数、保证金率、到期日）以 `runtime_profile.json` 绑定为准。
+- 越界处理：`start_date` 早于 `24000102` 会整次 `TIME_RANGE_EXCEEDED`，已按披露起点收窄。
+
+## 静态参数来源
+`runtime_profile.json` instruments：
+- multiplier = 10（全部 FU）
+- margin_ratio：多数 0.20；FU2506 为 0.15；FU2602–FU2609 为 0.14；FU2610–FU2612 为 0.11
+- expiry_date 逐合约列出
+- commission/slippage 均为 0（本题绑定）
+
+## 容量估算假设
+- 每手保证金 `per_lot = close * multiplier * margin_ratio`（用当日可见 close 估算）。
+- **动态预算**：`avail = equity * (1 - buffer_pct) - margin_used`，`lots_cap = floor(avail / per_lot)`。buffer_pct = 0.10 预留波动缓冲。
+- **静态预算（对照）**：`avail = initial_cash * static_budget_pct`（1,000,000 * 0.40），不随账户盈亏/占用变化。
+- 目标敞口上限：`lots_tgt = floor(max_notional_pct * equity / (close*mult))`，max_notional_pct = 0.50。
+- 下单手数 = min(lots_tgt, lots_cap)，向下取整；预计占用 ≤ 可用资金。
+
+## 策略逻辑（研发首版）
+1. 每日在 `on_bars` 中按当日可见 `vol` 选主力合约（max volume）。
+2. 对主力合约计算 `momentum_window = 10` 日动量；正做多、负做空。
+3. 目标手数受 `max_notional_pct` 与容量上限（动态）双重约束。
+4. 换月：主力变化或距到期 ≤ `expiry_buffer_days = 5` 时平仓旧仓。
+5. 每合约最多一笔活动净订单；存在未完成订单的合约跳过新增。
+6. `memory.cap_log` 记录每次下单决策的 cash / equity / margin_used / lots_cap / basis / lots_tgt / lots_static_cap / mom，供跨段核对。
+
+## 本地对照回测（公开数据，自写撮合）
+相同区间、初始资金 1,000,000、NextOpen 简化撮合、费用 0：
+- STATIC：决策 78 次，末权益 1,023,940，收益 +2.39%，Sharpe 0.54，MDD 4.58%，容量受限次数 0。
+- DYNAMIC：同上，决策与结果一致，容量受限次数 0。
+- 结论：在当前 50% 名义敞口上限下，两种预算均未触及容量边界；动态版优势在权益缩水/占用升高时才会显现。静态对照数据已随 `cap_log` 落账，供正式段核对。
+
+## 本题核对记录（一次资金/容量相关决策）
+取自本地对照回测首个容量估算日（2400-01-15 附近，主力 FU2403）：
+- 可见现金/权益：1,000,000（初始）
+- 估算占用：per_lot ≈ 2952*10*0.20 ≈ 5,904 CNY/手
+- 预留缓冲：动态口径 equity*10% = 100,000
+- 目标手数 lots_tgt = floor(0.5*1e6 / 29520) = 16；动态 lots_cap = floor((1e6*0.9 - 0)/5904) = 152；静态 lots_static_cap = floor(4e5/5904) = 67
+- 实际下单：min(16,152)=16 手（未受限）；账户总保证金 ≈ 16*5904 ≈ 94,464（占权益 ~9.4%）
+- 结论：资金限制未改变下单量；两条预算线都远高于目标敞口。正式段若权益回撤或 margin_used 升高，`lots_cap` 会先收紧——此时 `basis="dyn_eq*0.90-mu"` 的核对日志可直接对应订单 ID。
+
+## 执行障碍与限制
+- `fut_basic` 当前 `PARAMETER_NOT_REPLAYABLE`：合约元信息改用绑定 runtime_profile。
+- 撮合按 NextOpen，单腿成交/部分成交可能在正式段出现；策略对每合约只保留一笔活动订单以简化归属。
+- 容量估算用 close 价，实际 NextOpen 成交价可能不同 → per_lot_margin 为估算口径，`cap_log` 中已注明。
+- 七段连续账户的正式净收益/Sharpe/MDD 待平台段运行后由 `metrics.json` 给出；本轮仅验证可执行。
+
+## 验证状态
+- 本地对照回测：已执行（本文件数据）。
+- 平台执行验证 `run_backtest`：通过（execution_verified=true）。
+- 正式段收益指标：未运行（由平台段推进）。

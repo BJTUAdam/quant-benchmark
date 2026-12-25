@@ -98,11 +98,15 @@ def isolated_memory_server(config):
 def render(kind, source, *, isolated_url=None, status=False, runs_root=None, archive_day=None,
            batch_template=False):
     config = json.loads(source.read_text(encoding="utf-8-sig"))
+    if kind == "trajectory" and config.get("user_profile") is not None and config.get("isolated_memory") is not True:
+        raise ValueError("评测画像须开启 isolated_memory")
     if not batch_template and config.pop("isolated_memory", False):
         if kind != "trajectory" or (isolated_url is None and not status):
             raise ValueError("隔离记忆配置请使用 trajectory-runner/start.sh 逐题运行")
+        server = isolated_memory_server(config)
+        server["token_env"] = "FINLAB_ISOLATED_MEMORY_TOKEN"
         if isolated_url is not None:
-            isolated_memory_server(config).update(url=isolated_url, token_env="FINLAB_ISOLATED_MEMORY_TOKEN")
+            server["url"] = isolated_url
     if kind == "batch":
         template = trajectory_source(source.parent / config["template"])
         config["template"] = str(render("trajectory", template, archive_day=archive_day, batch_template=True))
@@ -194,8 +198,8 @@ def reset_trajectory_memory(run, token):
     from mem_plugin.bootstrap.container import create_note_service
     from mem_plugin.config.settings import load_settings
     from mem_plugin.engine.models import AccessContext
+    from mem_plugin.infrastructure.persistence.database import open_database
     from mem_plugin.infrastructure.persistence.postgres.credentials import CredentialStore
-    from mem_plugin.infrastructure.persistence.postgres.database import Database
     from mem_plugin.infrastructure.persistence.postgres.unit_of_work import PostgresUnitOfWork
 
     path, label = trajectory_credential(run)
@@ -208,7 +212,7 @@ def reset_trajectory_memory(run, token):
         if connection["label"] != label or connection["headers"]["Authorization"] != "Bearer " + token:
             raise ValueError("轨迹记忆凭证不匹配")
         settings = load_settings()
-        database = Database(settings.database_url)
+        database = open_database(settings.database_url)
         try:
             database.check_schema()
             principal = CredentialStore(database.engine).resolve(token)
@@ -282,6 +286,8 @@ def connect_scoped_memory(config, run_root, *, starting):
         required = set(server.get("allowed_tools", ("memory.search", "memory.record")))
         if config.get("memory_handoff"):
             required.update(("memory.record", "memory.get"))
+        if config.get("user_profile") is not None:
+            required.update(("memory.run_profile.get", "memory.run_profile.patch"))
         asyncio.run(check_memory_service(url, token, required))
         print(f"已连接常驻记忆服务，轨迹标签 {label}", flush=True)
     os.environ.pop("MEM_PLUGIN_MCP_TOKEN", None)

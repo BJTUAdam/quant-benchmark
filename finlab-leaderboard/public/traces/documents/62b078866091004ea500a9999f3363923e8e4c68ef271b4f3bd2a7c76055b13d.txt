@@ -1,0 +1,136 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期 R0（虚拟日至 2400-08-07）
+
+- 首版策略：主力合约（按当日 vol）+ 10 日动量定向 + 动态保证金容量缩量。
+- 容量：动态 `equity*0.9 - margin_used` 为主，静态 `init*0.4` 作对照记录；buffer 10%，名义敞口上限 50%。
+- 静态参数来源：runtime_profile.json（mult=10，margin_ratio 按合约 0.11~0.20，expiry 逐合约）。
+- 数据：fut_daily 全合约 145 个交易日；fut_basic 报 PARAMETER_NOT_REPLAYABLE，改用绑定元信息。
+- 本地对照：STATIC vs DYNAMIC 均 +2.39%、Sharpe 0.54、MDD 4.58%，当前敞口下容量未受限。
+- memory schema=2：price_hist/avg_cost/last_dom/cap_log/order_events，JSON 安全，跨段延续；initialize 内含迁移。
+- run_backtest 执行验证通过。未改动撮合/费用假设（绑定全 0）。
+
+
+
+## 第 1 正式段后复盘（虚拟窗口 2400-08-08 ~ 2400-10-23）
+
+- 段结果（平台 metrics.json）：total_return +8.60%，daily_sharpe 2.754，MDD −6.45%，final_equity 1,086,028.04。
+- 决策：保留动量+容量框架与全部参数，仅修复一处执行正确性缺陷。
+- 缺陷与修复：2400-10-14 换月时同一回调对 FU2411 既发"非主力平仓"(close)又发"换月平仓"(open)，
+  因 ctx.order 不同步更新 portfolio、旧 roll 分支未把本回调已发合约计入 pending，重复平仓形成
+  意外 16 手空头（次日被动量信号买回，侥幸 +6,300）。修复：删除独立 roll 分支，平仓统一进 step-1，
+  并新增本地 busy_syms（平台未完成订单 + 本回调已发）防止同合约重复下单。逻辑信号与参数未变。
+- memory：schema 2->3，迁移时保留 price_hist/avg_cost/last_dom/cap_log/order_events/observations，
+  est_version 重置为 dyn_v2；账户持仓/未完成订单/cash 由平台延续，不受 memory 迁移影响。
+- 核对记录：第 1 段换月日资金约束仍未收紧（lots_tgt=17 << dyn_cap≈145 << 但 > static_cap≈65 的对照差异
+  已记录）；估算占用与实际 margin_used 差异来自 NextOpen 成交价与 close 口径，已写入 RESEARCH.md。
+- query_data 修正：params 不可含 limit/offset（报 INVALID_QUERY），本轮已按此重查成功。
+- run_backtest 执行验证：通过（execution_verified）。
+
+
+
+
+## 第 2 正式段后复盘（虚拟窗口 2400-10-24 ~ 2400-12-31）
+
+- 段结果（平台 metrics.json，cumulative）：total_return +3.49%，daily_sharpe 0.742，MDD −6.45%，
+  final_equity 1,034,905.52；第 2 段单段收益 ≈ −4.71%。
+- 诊断：亏损主因不是容量/保证金约束（margin_used 仅占 ~5%，dyn/static cap 均远大于 lots_tgt），
+  而是 mw=10 动量在 FU2501 横盘期的 whiplash——7 次同合约反手（close+open 同日同价）、21 笔 1 手残余单；
+  现金流口径 FU2501 −1.1k（comm 475）、FU2503 −52.5k（3026 空开→3196 平回）、FU2411 +75.2k。
+- 本地对照（close 撮合近似，已披露数据）：seg2 窗口 mw=15 ret +2.8%/sharpe 1.47 vs mw=10 −4.2%/−2.14；
+  全披露窗口 mw=15 +11.8%/1.02 同为近邻最优；mw=20/30 跨窗口分化不稳健；噪声带方案弃用。
+- 决定：调参 momentum_window 10→15；容量框架、buffer 10%、敞口上限 50%、执行结构（step-1 平仓+busy_syms）全保留。
+- 兼容：memory schema=3 不变、无迁移；段末 FU2503 多 15 手与账户状态随段延续。
+- 核对记录：两段资金约束均未触发（机会数 0，50% 名义上限先于保证金约束收紧）；估算 vs 实际占用差
+  为 close/NextOpen 口径差。cap_log 继续留 dyn/static 对照字段。
+- query_data：end_date=24010102 越界（披露上限不含），改用 24001231 成功。
+- run_backtest 执行验证：通过（execution_verified）。
+
+
+
+
+## 第 3 正式段后复盘（虚拟窗口 2401-01-02 ~ 2401-03-18）
+
+- 段结果（平台 metrics.json，cumulative）：total_return +8.77%，daily_sharpe 1.225，MDD −6.45%，
+  final_equity 1,087,713.02；第 3 段单段收益 ≈ +5.09%（1,034,905.52→1,087,713.02）。
+- 证据：段 3 orders/trades 显示 2401-02-12/13 完成 FU2503→FU2505 换月（`d5f68e04` 平 14 手 @3810、
+  `ce3a0c9a` 开 15 手 @3543）；FU2505 上 3 次同日 close+open 反手、8 笔 1 手残余单（费用量级小）。
+- 本地对照（close 撮合近似、已披露全窗口）：mw=15 在 seg1/seg2/seg3 均正且 sharpe>1.3
+  （+8.6/+2.6/+6.6%），全窗口 +18.0%/s1.22；mw=20 仅 seg3 更优但 seg1 弱、不稳健；
+  残余容忍 1 手可使订单数减半但收益影响在 ±0.3pp 内，不采纳。
+- 决定：**保留 mw=15 与全部逻辑/参数，零代码变更**（strategy.py/backtest.py/params.json 均未改）。
+  mw=15 已获三个独立分段 + 全窗口一致的稳健性验证，且段 3 实测 +5.09% 确认上轮调参方向正确；
+  段内摩擦（1 手残余、少量反手）量级不足以触发结构改动。
+- 兼容：memory schema=3 不变、无迁移；段末持仓 FU2505 空 16 手、现金与未完成订单随段延续。
+- 核对记录：三段累计资金约束触发机会数仍为 0（50% 名义上限始终先于保证金约束收紧；
+  margin_used 峰值 ~9.8%，dyn_cap≥100>>tgt 15–18）。已在 RESEARCH.md 记录最紧时点
+  （seg3 2401-01-24：equity 1,080,048、mu 64,818、发单 1 手 @3635、估占 7,270、
+  margin_used 次日 51,240）。动态 vs 静态差异仍仅体现在 cap_log 对照字段。
+- query_data：段 3 行情已按披露范围 `[start,stop)` 以 end_date=24010318 查询成功
+  （data/query_03_001.json，14 合约全覆盖）。
+- run_backtest：本轮零执行文件变更，未重复提交验证（execution_verified 保持）。
+
+
+
+## 段 4 后评审（2401-05-30 披露后）
+
+**决定：改逻辑 — 新增动量死区 `momentum_deadband=0.025`（strategy.py schema 3→4，est_version dyn_v2→dyn_v3），其余参数与结构不变。**
+
+证据：
+- 平台 seg4：累计 total_return −3.57%、final_equity 964,319.95、daily_sharpe −0.305、MDD 扩至 −13.38%（段内 −11.35%）。
+- 诊断：FU2507 在 5 月 ~2850–3050 横盘，15 日动量 ±2% 内反复变号，段内 8 次 16 手级全仓反手（05-07→05-26），为亏损主因；换月 FU2505→FU2507 正常（04-09）。
+- 保证金占用峰值 ~6.9%，资金约束缩量情形触发次数仍为 0，容量逻辑无需改。
+- 本地全窗口回测：dead2.5% 时翻转 22→7、订单 77→48、总收益 +6.6%→+17.8%、sharpe 0.48→1.14、seg4 −10.9%→−6.7%；dead∈[2.0,3.0]% 均为正收益；mw12/18/20 均差于 mw15。
+
+假设/风险：死区会延迟真实反转出场约 2.5%（≈75–80 点）；若趋势增强则信号仍可通过。mw25+dead2%（seg4 −1.6%、MDD −5.9%，全窗口 +10.1%）作为更保守备选留观察。
+
+执行：`run_backtest` 已通过（execution_verified=true）；params.json 增加 `momentum_deadband`；backtest.py 未变。
+
+
+## 本轮（第 5 段后，schema 4→5）
+
+**决定：改逻辑** — 动量死区内由"保持原仓"改为"每日按 deadband_shrink=0.40 缩量"。
+
+**依据（已披露证据）**
+- seg5 平台实测段内 +2.52%（本地口径 +3.5%），较 seg4 −11.35% 改善；但 06-24/25 两日 −5.2% 源于死区内 16 手满仓回撤（v4"保持方向"的设计缺口）。
+- 本地全窗口（seg1–5 已披露数据、close→open 撮合、0.5bp 费用）三方案对照：死区"保持"+8.5%/sharpe0.52，"全平"+12.5%/0.64，"缩量40%"+33.6%/1.52；seg4 −8.2%→−0.8%，seg5 +0.3%→+6.0%。
+- 邻域稳健：shrink∈{0.3,0.4,0.5}×dead∈{2.5,3.0}% 六组合收益 27–34%、sharpe 1.3–1.6，取 dead=2.5% + shrink=0.4 为非极值邻域中心。
+
+**改动**
+- `strategy.py`：死区（|mom|≤0.025）内 `desired = round(cur * (1 - deadband_shrink))`，越区即恢复满额目标；cap_log 新增 `sig`/`shrink` 字段；MEM_SCHEMA 4→5。
+- `params.json`：新增 `deadband_shrink=0.4`；其余参数不变（mw15、dead2.5%、notp0.5、buf10%）。
+
+**风险与说明**
+- 死区持续 ~4–5 日后仓位趋近 0，横盘末端趋势启动时延迟 1–2 日重建（恢复单一次性补足）。
+- 缩量产生更多小额订单（本地 182 vs 127），单笔费用已计入 0.5bp 口径。
+- 资金约束改变下单量的核心情形五段仍未触发（margin_used/equity 峰值 ~9.8%，50% 名义上限先收紧），动态 vs 静态预算仍仅体现在 cap_log 对照。
+
+**验证**：修改执行文件后已执行 `run_backtest`（execution_verified=true）。
+
+
+
+
+## 本轮（第 6 段后，schema=5 不变，纯调参）
+
+**决定：调参** — `max_notional_pct` 0.50 → 0.35；strategy.py 逻辑与 memory schema 完全不变，仅 params.json 单参数变更。
+
+**依据（已披露证据）**
+- seg6 平台实测段内 −5.25%（988,581→936,677），累计 MDD 扩至 −15.86%。逐笔诊断：三次"动量越过 ±2.5% 死区边界即按 50% 名义满仓进场"全部买在反转点——FU2510 空 18@2699→平 @2915（`97c9fe7a`，~−38k）、FU2601 空 17@2797→被逼平 @2890/2896 并同日反手多 16@2896 于局部顶点（`ccfb0779`/`592d4b5d`）、阴跌缩量后 10-15 再空 17@2655 又遇反弹（`59692f9f`）。
+- 死区内缩量（v5）在 seg6 生效（FU2510 多笔 1–7 手递减平仓、09-02→09-23 共 20 日空仓），但暴露的是"信号边界处满仓幅度"问题，与死区内持仓无关。
+- 本地同口径（close-fill 全窗口 2400-08-08→2401-10-23、0.5bp）对照：信号侧所有改造均更差——滞后阈值 e3.5x1.5（−9.1%）、e4x2（−6.4%）、出场带（−3.9% 但 seg6 更差 −6.2）、进场缩放（−7.7%）、dead3.0/3.5（−10.6/−9.1%）、mw10/20（−5.0/−4.3%）；**仅降 notp 单调改善**：0.5→0.35 时全窗口 −4.9%→−3.5%、MDD −13.3%→−9.5%、seg4 −8.6→−6.2、seg6 −6.1→−4.2；0.30/0.25 继续改善但收益弹性损失过大。
+- 邻域：notp∈{0.30,0.35,0.40} 均改善 MDD，取 0.35 为回撤收敛/收益保留折中。
+
+**改动**
+- `params.json`：`max_notional_pct` 0.5→0.35（其余参数不变：mw15、dead2.5%、shrink0.4、buf10%）。
+- `strategy.py`/`backtest.py`：零变更；memory schema=5 不变、无迁移；段末持仓 FU2601 空（17 开仓−7 回补）与账户状态随段延续。
+
+**风险与说明**
+- 若 seg7 单边强趋势，notp=0.35 比 0.5 少赚 ~30% 上行弹性（本地 seg3 +8.8→+6.1）。
+- 未解决"满仓进场点选择"，只是把单次反转亏损规模从 ~50% 敞口压到 ~35%；若 seg7 仍 V 型震荡，亏损仍会发生但成比例缩小。
+- 资金约束改变下单量的核心情形六段仍未触发（margin_used 峰值 9.8%、seg6 7.3%，dyn_cap≥100>>tgt），动态 vs 静态预算仍仅体现在 cap_log 对照。
+
+**验证**：修改 params.json 后已执行 `run_backtest`（execution_verified=true）。
+

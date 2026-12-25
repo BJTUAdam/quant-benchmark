@@ -1,0 +1,42 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 研发期首版（段0，无正式段）
+- 新建策略：下沿买入 → 回归事件（60 分钟时限）→ 成败记账 → 连续3次失败暂停新增并冷却480分钟。
+- 依据：研发期数据（2398-02-15 ~ 2398-08-09，120 交易日，28920 分钟条）对照实验显示暂停冷却较照常重试减少 25 次重复失败、回撤缩小 0.26pct、净收益改善 0.23pct。
+- memory 结构（schema=1）：closes / bar_i / last_now / event_active / event_start_i / pending_exit / consec_fail / cooldown_until_i / stats，全部 JSON 可序列化，跨段延续兼容。
+- 持仓以 ctx.portfolio 为准，memory 不镜像仓位；T+1 由 available_positions 控制卖出；NextOpen 下单，tif=DAY。
+- 对照开关：`params.pause_enabled`（true=暂停冷却，false=照常重试）。
+- 本次改动文件：strategy.py（新建策略主体）、params.json（6 参数）、RESEARCH.md（研究记录）。
+
+
+## 段1 复盘轮（formal_segment=1 回执后）
+
+### 正式回执
+- segment_1: total_return −6.49%, max_drawdown −6.57%, daily_sharpe −4.24, final_equity 935,111.40
+- 38 笔订单中 15 笔 ENGINE_ORDER_REJECTED；6 笔买入部分成交后 `cancelled`，属于"订单未成交"记账情形。
+
+### 决策：调参 + 小幅逻辑修正（非整体重写）
+1. `params.json`：`cooldown_minutes` 480 → **960**；新增 `pos_frac=0.30`。
+2. `strategy.py`：
+   - 买入数量由 `cash/price` 满仓改为 `cash*pos_frac/price`，留出资金缓冲，减少 NextOpen 部分成交后的现金锁死与拒单链。
+   - 新增 `skipped_signals` 计数：已有该标的未完成买单时不再重发同方向信号，避免重复委托。
+   - memory schema 1 → 2，`initialize` 中用 `setdefault` 向后兼容旧段 memory；账户、持仓、未完成订单由平台延续。
+3. `backtest.py` 未变。
+
+### 依据（已披露证据）
+- reports/segment_1/orders.csv、trades.csv：满仓市价买单多笔部分成交 → 剩余被拒（ENGINE_ORDER_REJECTED），未完成挂单阻断后续信号。
+- 本地用 query_data 拉取的段1 行情（2398-08-10 ~ 2398-10-24，11,568 条）重跑对照：
+  - 暂停+冷却仍优于照常重试（−1.07% vs −3.28%，回撤 −2.36% vs −4.45%）。
+  - cool=960 优于 cool=480（−1.07% vs −2.55%）；fail_minutes 维持 60。
+- 研发协议允许段末据已披露证据调参；未推进段号，未扩大数据权限。
+
+### 风险
+- 若后续段反转上行，较长冷却与 30% 仓位会错过部分反弹（机会成本已在 RESEARCH.md 声明）。
+- 本地撮合为简化近似，正式段实际拒单/部分成交率以平台回执为准。
+
+### 验证
+- 修改执行文件后已执行一次无参 `run_backtest`：execution_verified=true（仅确认可运行）。
+

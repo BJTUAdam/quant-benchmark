@@ -1,4 +1,4 @@
-"""Carry a compact, versioned memory across committed FinLab segments."""
+"""Carry verified research and formal results across FinLab stages."""
 
 import csv
 import hashlib
@@ -17,7 +17,7 @@ MAX_CHARACTERS = 500
 MAX_ITEM_CHARACTERS = 80
 SOURCE_LIMIT = 5
 RECORD_TOOL = "mcp_memory__memory_record"
-SOURCE_FIELDS = frozenset(("segment", "stage", "strategy_version", "strategy_hash",
+SOURCE_FIELDS = frozenset(("session_id", "turn_id", "segment", "stage", "strategy_version", "strategy_hash",
                            "submission_hash", "research_window", "window", "file", "report", "evidence"))
 SOURCE_NOTICE = "[M] 类和 [D] 来自 Agent，关键结论需复核。"
 ITEM_LABELS = {"condition": "适用条件", "recheck": "待复验", "decision": "取舍"}
@@ -43,6 +43,22 @@ SYSTEM_PROMPT = (
     f"和 text（中文短句，最多 {MAX_ITEM_CHARACTERS} 字）。"
     '示例 [{"source":"M1","kind":"recheck","text":"复验跌停时待减仓量是否保留。"}]'
 )
+
+
+def stage_arguments(schemas, call, run_id, index):
+    """Attach provenance only when the discovered record tool accepts both fields."""
+    args = call["arguments"]
+    if call["name"] != RECORD_TOOL or not run_id or not call.get("id"):
+        return args
+    schema = next((tool for tool in schemas if tool["name"] == RECORD_TOOL), {})
+    properties = schema.get("parameters", {}).get("properties", {})
+    if not {"session_id", "turn_id"} <= properties.keys():
+        return args
+    bound = {**args, "session_id": f"{run_id}:stage:{index}", "turn_id": call["id"]}
+    if isinstance(bound.get("source_ref"), dict):
+        bound["source_ref"] = {key: value for key, value in bound["source_ref"].items()
+                               if key not in {"session_id", "turn_id"}}
+    return bound
 
 
 def server_for(cfg):
@@ -106,8 +122,9 @@ def mcp_result(server, tool, arguments):
 def summary_items(cfg, root, segment, sources):
     if not sources:
         return [], "fallback", None
+    checkpoint = {"formal_segment": segment} if segment else {"stage": "initial_research"}
     user_data = {
-        "formal_segment": segment,
+        **checkpoint,
         "evidence": {key: {"text": item["text"], "source_ref": item.get("source_ref") or item.get("file")}
                      for key, item in sources.items()},
     }
@@ -140,7 +157,23 @@ def summary_items(cfg, root, segment, sources):
         return [], "fallback", None
 
 
-def report_facts(root, stage, row, formal_window):
+def research_facts(stage):
+    files = {name: value for name, value in stage.get("submission", {}).items() if name in EXECUTABLE}
+    if not submission_verified(stage, files):
+        return [], {}
+    evaluation = stage["research_evaluation"]
+    research = evaluation["report"]
+    window = research["window"]
+    if window != stage["research_window"]:
+        return [], {}
+    return [
+        f"- 研发回测 [{window['start']}, {window['stop']})，"
+        f"收益 {research['total_return']:+.2%}，回撤 {research['max_drawdown']:+.2%}，"
+        f"成交 {research['trade_count']} 笔 [R]"
+    ], {"R": {"job_id": evaluation["job_id"], "submission_hash": evaluation["submission_hash"]}}
+
+
+def report_facts(root, stage, row, formal_window, *, include_research=True):
     segment, metrics = row["segment"], row["metrics"]
     if formal_window["segment"] != segment:
         raise RuntimeError("正式窗口与平台回执不一致")
@@ -158,31 +191,50 @@ def report_facts(root, stage, row, formal_window):
     evidence = {"P": {"file": f"workspace/{report}/metrics.json",
                        "trades_file": f"workspace/{report}/trades.csv",
                        "job_id": row["job_id"], "submission_hash": row["submission_hash"]}}
-    files = {name: value for name, value in stage.get("submission", {}).items() if name in EXECUTABLE}
-    if submission_verified(stage, files):
-        evaluation = stage["research_evaluation"]
-        research = evaluation["report"]
-        window = research["window"]
-        if window == stage["research_window"]:
-            lines.append(f"- 研发回测 [{window['start']}, {window['stop']})，"
-                         f"收益 {research['total_return']:+.2%}，回撤 {research['max_drawdown']:+.2%}，"
-                         f"成交 {research['trade_count']} 笔 [R]")
-            evidence["R"] = {"job_id": evaluation["job_id"],
-                             "submission_hash": evaluation["submission_hash"]}
+    if include_research:
+        research_lines, research_evidence = research_facts(stage)
+        lines.extend(research_lines)
+        evidence.update(research_evidence)
     return lines, evidence
 
 
 def draft(cfg, root, stage, row, source_ref, formal_window):
-    lines, included = report_facts(root, stage, row, formal_window)
-    report = f"reports/segment_{row['segment']}"
-    fallback = "\n".join([*lines, f"核对 {report}/ 下的正式报告及 CHANGELOG.md、RESEARCH.md。"])
+    segment = row["segment"]
+    research_path = snapshot_path(root, 0)
+    initial_research = read(research_path)["source_ref"] if segment == 1 and research_path.is_file() else {}
+    current_research = stage.get("research_evaluation") or {}
+    already_summarized = bool(initial_research) and all(
+        initial_research[key] == current_research.get(key) for key in ("job_id", "submission_hash")
+    )
+    lines, included = report_facts(root, stage, row, formal_window, include_research=not already_summarized)
+    return draft_snapshot(
+        cfg, root, stage, segment, source_ref, lines, included,
+        f"核对 reports/segment_{segment}/ 下的正式报告及 CHANGELOG.md、RESEARCH.md。",
+        extract_guidance=not already_summarized,
+    )
+
+
+def receipt_source(cfg, stage, source_ref):
+    # Research and the first formal receipt can belong to the same Agent conversation.
+    if not cfg.get("run_id") or "index" not in stage:
+        return source_ref
+    return {**source_ref, "session_id": f"{cfg['run_id']}:stage:{stage['index']}",
+            "turn_id": f"receipt:{source_ref['segment']}:{source_ref['submission_hash']}"}
+
+
+def draft_snapshot(cfg, root, stage, segment, source_ref, lines, included, check_files, *,
+                   extract_guidance=True):
+    fallback = "\n".join([*lines, check_files])
     fallback_sources = dict(included)
-    sources = memory_sources(stage)
-    delivered = next((m["content"] for m in reversed(stage["messages"])
-                      if m["role"] == "assistant" and m.get("content") and not m.get("tool_calls")), "")
-    if delivered:
-        sources["D"] = {"file": f"stages/{row['segment'] - 1:02d}.json", "text": one_line(delivered, 1500)}
-    items, method, usage = summary_items(cfg, root, row["segment"], sources)
+    sources = {}
+    if extract_guidance:
+        sources = memory_sources(stage)
+        delivered = next((m["content"] for m in reversed(stage["messages"])
+                          if m["role"] == "assistant" and m.get("content") and not m.get("tool_calls")), "")
+        if delivered:
+            sources["D"] = {"file": f"stages/{max(0, segment - 1):02d}.json",
+                            "text": one_line(delivered, 1500)}
+    items, method, usage = summary_items(cfg, root, segment, sources)
     if items:
         lines.append(SOURCE_NOTICE)
     items_by_kind = {item["kind"]: item for item in items}
@@ -196,9 +248,32 @@ def draft(cfg, root, stage, row, source_ref, formal_window):
             continue
         lines.append(line)
         included[key] = {k: v for k, v in sources[key].items() if k != "text"}
+    source_ref = receipt_source(cfg, stage, source_ref)
     return {"source_ref": source_ref, "content": "\n".join(lines) if items else fallback,
             "sources": included, "summary_method": method, "usage": usage,
             "fallback_content": fallback, "fallback_sources": fallback_sources}
+
+
+def publish_research(cfg, root, stage):
+    server = server_for(cfg)
+    if server is None:
+        return
+    path = snapshot_path(root, 0)
+    if path.is_file():
+        # A formal repair does not erase the original verified research checkpoint.
+        snapshot = read(path)
+    else:
+        lines, evidence = research_facts(stage)
+        if not lines:
+            raise RuntimeError("科研摘要需要与初始交付一致的研发回执")
+        source_ref = {"kind": "research_handoff", "segment": 0, **evidence["R"]}
+        lines.insert(0, f"初始科研交接 [R]（研发提交 {source_ref['submission_hash'][:12]}）")
+        snapshot = draft_snapshot(
+            cfg, root, stage, 0, source_ref, lines, evidence,
+            "核对首段送测时的 RESEARCH.md、CHANGELOG.md 及对应研发回执。",
+        )
+        save(path, snapshot)
+    publish_snapshot(server, path, snapshot)
 
 
 def publish(cfg, root, stage, row, formal_window):
@@ -211,36 +286,34 @@ def publish(cfg, root, stage, row, formal_window):
     path = snapshot_path(root, segment)
     if path.exists():
         snapshot = read(path)
-        if snapshot["source_ref"] != source_ref:
+        expected = (receipt_source(cfg, stage, source_ref)
+                    if "session_id" in snapshot["source_ref"] else source_ref)
+        if snapshot["source_ref"] != expected:
             raise RuntimeError("记忆交接摘要与平台回执不一致")
     else:
         snapshot = draft(cfg, root, stage, row, source_ref, formal_window)
         save(path, snapshot)
+    publish_snapshot(server, path, snapshot)
+
+
+def publish_snapshot(server, path, snapshot):
     if snapshot.get("memory_id"):
         return
+    source = snapshot["source_ref"]
     result = mcp_result(server, "memory.record", {
-        "content": snapshot["content"], "memory_type": "stage_handoff",
-        "idempotency_key": f"handoff:{segment}:{row['submission_hash']}",
-        "source_ref": source_ref, "attributes": {"evidence": snapshot["sources"]},
+        "content": snapshot["content"], "memory_type": source["kind"],
+        "idempotency_key": f"handoff:{source['segment']}:{source['submission_hash']}",
+        "source_ref": source, "attributes": {"evidence": snapshot["sources"]},
     })
-    if result.get("id") and result.get("content") == snapshot["content"]:
+    if (result.get("id") and type(result.get("version")) is int
+            and result.get("content") == snapshot["content"]):
         snapshot.update(memory_id=result["id"], version=result["version"])
     snapshot["publish_status"] = "mcp" if snapshot.get("memory_id") else "local_fallback"
     save(path, snapshot)
 
 
-def for_stage(cfg, root, index):
-    server = server_for(cfg)
-    if not index or server is None:
-        return "", None
-    path = snapshot_path(root, index)
-    if not path.exists():
-        return "", {"status": "unavailable", "from_segment": index}
-    snapshot = read(path)
-    previous = read(root / "state.json")["results"][index - 1]
+def recall_snapshot(server, snapshot):
     source = snapshot["source_ref"]
-    if any(source[key] != previous[key] for key in ("segment", "job_id", "submission_hash")):
-        raise RuntimeError("上一段记忆交接与平台回执不一致")
     memory_id = snapshot.get("memory_id")
     result = mcp_result(server, "memory.get", {"memory_id": memory_id}) if memory_id else {}
     matched = (result.get("id") == memory_id and memory_id is not None
@@ -256,8 +329,8 @@ def for_stage(cfg, root, index):
                 matched = False
                 break
     if not matched and "fallback_content" not in snapshot:
-        return "", {"status": "unavailable", "from_segment": index}
-    trace = {"status": "mcp" if matched else "local_fallback", "from_segment": index,
+        return "", {"status": "unavailable", "from_segment": source["segment"]}
+    trace = {"status": "mcp" if matched else "local_fallback", "from_segment": source["segment"],
              "memory_id": memory_id, "sources": snapshot["sources"] if matched else snapshot["fallback_sources"],
              "summary_method": snapshot["summary_method"] if matched else "official_delivery"}
     text = result["content"] if matched else snapshot["fallback_content"]
@@ -270,9 +343,39 @@ def for_stage(cfg, root, index):
             locations.append(f"[{label}] {filename}")
     if locations:
         text += "\n可核对 " + "、".join(locations) + "。"
+    return text, trace
+
+
+def for_stage(cfg, root, index):
+    server = server_for(cfg)
+    if not index or server is None:
+        return "", None
+    sections = []
+    trace = {"status": "unavailable", "from_segment": index}
+    path = snapshot_path(root, index)
+    if path.is_file():
+        snapshot = read(path)
+        previous = read(root / "state.json")["results"][index - 1]
+        source = snapshot["source_ref"]
+        if any(source[key] != previous[key] for key in ("segment", "job_id", "submission_hash")):
+            raise RuntimeError("上一段记忆交接与平台回执不一致")
+        text, trace = recall_snapshot(server, snapshot)
+        if text:
+            sections.append("上一段记忆交接\n" + text)
+    research_path = snapshot_path(root, 0)
+    if research_path.is_file():
+        research = read(research_path)
+        if research["source_ref"]["kind"] != "research_handoff" or research["source_ref"]["segment"] != 0:
+            raise RuntimeError("初始科研交接来源不一致")
+        research_text, research_trace = recall_snapshot(server, research)
+        trace["research"] = research_trace
+        if research_text:
+            sections.insert(0, "初始科研记忆\n" + research_text)
+    if not sections:
+        return "", trace
     return (
-        "\n\n上一段记忆交接（历史证据，核对当前约束、策略版本及可见窗口后使用）\n"
-        + text + "\n依赖执行规则或边界用例时，先核对当前执行件和原始工具结果。"
+        "\n\n历史记忆（核对当前约束、策略版本及可见窗口后使用）\n"
+        + "\n\n".join(sections) + "\n依赖执行规则或边界用例时，先核对当前执行件和原始工具结果。"
         "历史故障仅限已观察到的调用和条件。复用故障结论前，在当前路径复验。"
         "沿用平台虚拟日期。正式归因要复验原执行版本、继承状态和事件时钟下的触发条件。"
         "如据此保留或调整策略，在复盘中指出对应证据标签和理由。",

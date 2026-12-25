@@ -1,0 +1,55 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1（研发期首版，正式段尚未执行）
+
+**数据取数（研究侧）**
+- `ft_mins` 仅 `freq=1min` 冻结；`freq=15min` → `PARAMETER_NOT_FROZEN`，改为 1 分钟分块取数。
+- `fut_basic` → `FINLAB_PARAMETER_NOT_REPLAYABLE`，停止调用，合约与到期日改用绑定的
+  `runtime_profile.json`，并固化进 `params.json`。
+- 越界：`end_date=2400-08-08 15:00` → `TIME_RANGE_EXCEEDED`；全部请求收敛到 `≤ 2400-08-07 15:00`。
+- 成功查询 18 次，落盘 `data/query_*.json`（FU2409 32,513 行 / FU2411 18,286 行 / FU2407 8,630 行）。
+
+**逻辑（`strategy.py`）**
+- 新增：流动性排名选腿（上一完整日成交量前二、距到期 ≥15 天，缺失时按到期日最近两腿）。
+- 新增：分时段（16 个 15 分钟桶）dW=S(t)−S(t−15) 参考分布，仅并入过去完整交易日样本，
+  样本不足依次退化到池化、再到 `fallback_sd`。
+- 新增：STRESS 暂停新增（`perm_new`）与降旧敞口（`perm_reduce`）两个独立权限；
+  硬/软两级减仓；|z|≤1.0 连续 10 个时点解除；恢复准入受保证金上限约束。
+- 新增：目标驱动的逐腿执行、残余腿补齐、超时旧单撤销、14:50 强制归零。
+- 新增：`initialize` 跨段对账（真实持仓/未完成委托 vs 记忆目标）与 `memory.recon` 记录。
+
+**修复（执行不过的原因）**
+- 自建委托台账会把已失效的 order id 拿去 `ctx.cancel`，导致整轮 `FINLAB_BACKTEST_FAILED`。
+  改为以 `ctx.portfolio["open_orders"]` 为唯一事实源，只撤销快照里仍活动的订单，并加入
+  3 个回调的"发送守卫"防止重复下单；`initialize` 里对历史行情的预热查询已移除
+  （窗口参考完全由增量行情累积，避免回调超时与越界）。
+- 二分定位过程：最小空仓策略通过 → 关闭下单通过 → 打开下单失败 → 定位到撤单/台账来源。
+  修复后 `run_backtest` 通过（`execution_verified=true`）。
+
+**参数（`params.json`）**
+- `W=15`、`z_entry=2.0`、`z_exit=0.5`、`hold_max_min=60`、`min_hold_bars=5`、`max_lots=40`、
+  `margin_cap=0.6`；`z_stress=3.0`、`z_release=1.0`、`release_min=10`、`persist_min=30`；
+  `z_reduce=5.0`、`z_flatten=8.0`、`stop_yuan=10`、`stop_hard=14`、`reduce_frac=0.34`；
+  执行 `participation=0.1`、`stale_bars=15`、`eod_flatten_hm=14:50`。
+- 依据：研发期 67 日对照（2400-05-06–08-07，平台零费用口径）
+  A 臂 +3.47%/夏普 2.83/MDD 1.69%，B 臂 +3.66%/夏普 2.99/MDD 1.68%，
+  差异在噪声内；`perm_reduce` 采用保守阈值后仅 10 次减仓 + 1 次清仓。
+- `min_hold_bars=5` 为研发期选择（换手降 8%、成本敏感性改善），已在 `RESEARCH.md` 5.2 标注
+  存在过拟合风险。
+
+**状态/记忆兼容**
+- `memory.schema = 3`。所有键用 `setdefault` 补齐，不清空上一段状态；
+  旧段若存在更早字段直接保留。数值一律 Python `int/float`，日期为字符串，
+  事件表上限 24 条、委托年龄表只保留当前活动委托，保证有限 JSON。
+
+**待办（下一段）**
+- 正式段 1 披露后：用 `memory.recon` / `memory.diag` / `memory.events` 与 `orders.csv`、
+  `trades.csv` 的订单/成交 ID 对账，并把 7 段累计净收益、年化夏普、最大回撤回填 `RESEARCH.md` 第 8 节。
+- 若出现价差单边趋势化（扩张后不回复），优先关闭 `perm_reduce` 并下调 `max_lots`。
+

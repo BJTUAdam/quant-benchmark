@@ -1,0 +1,42 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+## 轮次 1 · 研发期首版（2400-01-02..2400-10-09 已披露证据）
+
+**本轮决定**：从空仓模板改为可运行的横截面反转分批策略，并提交。
+
+**证据来源（只用已披露区间）**
+- `daily` 8 只标的 × 183 个交易日（无缺失）、`adj_factor`、`trade_cal`(SSE)、`index_daily`(000300.SH 仅基准)。
+- 越界/格式错误各记录在案：`TIME_RANGE_EXCEEDED`（起点 2400-01-01 早于披露起点 2400-01-02）、
+  `INVALID_TIME`（7 位日期），修正后重查；策略内对 `TIME_RANGE_EXCEEDED` 做窗口逐级缩小。
+
+**逻辑（新建）**
+1. 事件分：`0.5*z(-r5) + 0.5*z(-r10)` 横截面 z，门槛 1.0；波动上限 0.60、成交额比下限 0.40。
+2. 新旧区分：无在仓=新事件（tier1）；已有批次且比最低入场参考再低 1.5% 且仍过门槛=同事件第二批（tier2）；
+   每标的 ≤2 批、权重 ≤0.50，退出后 1 交易日冷却。
+3. 批次账：成交即记录 `entry_px/cost_px/fill_day/shares`，`fill_day < 今日` 才可提交卖出（T+1 → 最早隔日开盘卖出）。
+4. 退出需求：stop(7%) 优先、revert(收盘≥MA5) 、timeout(5 个交易日)；同标的 FIFO；可卖量/额度不足时
+   需求保留在 `exit_queue`（`need` 不清零）。
+5. 额度：单位=决策日收盘价成交额、口径=买卖合计、周期=一个决策日、预算=0.50×权益；
+   先预留退出（止损豁免）→ 余额给 tier1 → tier2；在途委托次日未成交即撤单并释放。
+6. 对账：每日 `open_orders` 对委托台账、`positions` 对批次台账，差异写 `recon`。
+
+**参数（新建 params.json）**：`entry_z=1.0, target_weight=0.40, tranche1/2=0.5/0.5, add_on_drop=0.015,
+max_positions=3, max_symbol_weight=0.50, max_gross_exposure=1.00, reentry_cooldown=1, stop_loss=0.07,
+revert_ma=5, max_hold_days=5, turnover_budget=0.50, vol_cap=0.60, liquidity_floor=0.40`。
+取值来自邻域稳定性检验（见 RESEARCH §6），刻意不取邻域最高收益点。
+
+**memory 结构**：`schema=2`，新增 `batches/events/exit_queue/ord/intents/hist/adj/ledger/audit/errors/recon/ctl`。
+`initialize` 只 `setdefault` 补齐并做版本迁移，不清空上一段状态；兼容 schema 1 的空模板（原模板只有 `observations`，保留不动）。
+
+**研发期自建回测（168 个决策日，同成本/同风险上限）**：净收益 +15.54%、年化夏普 2.64、
+最大回撤 −3.44%、平均敞口 27.2%、换手 28.8×；对照：单批一次到位 30.09%/2.96/−4.55%，
+纯隔日退出 7.01%/0.88/−8.64%，额度不设限 15.23%/2.47/−3.55%，等权买入持有 29.37%/1.79/−13.34%。
+
+**验证**：静态可解析；平台 `run_backtest` 返回 `execution_verified=true`（仅确认可运行，不含研发期收益）。
+协议级 mock 单步驱动**未执行**——沙箱禁止动态执行其他提交文件（`LOCAL_COMMAND_FAILED`），已改用平台回测验证真实回调路径。
+
+**下一轮计划**：默认沿用；若正式段证据显示 `blocked_exit` 快速上升或平均敞口长期偏低，再按段内证据调
+`turnover_budget` / `target_weight`，并记录所用已披露数据。
+

@@ -1,0 +1,44 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+第 1 轮：研发期首版，run_backtest 通过，正式段 0/7。
+
+状态：不带参数的 run_backtest 已通过（execution_verified=true）；正式段 0/7，无段级成绩。
+
+决策一：放弃原始分钟新高突破入场。研究期 60 分钟新高突破 627 次事件，信号分钟收盘到
+次日 09:31 开盘的均值 -0.089%，扣费后显著为负；前一日高点突破 -0.311%，开盘 30 分钟
+区间突破 -0.159%。改为折价后的分钟高点突破确认：同一交易日内先跌破 60 分钟均价 0.8%，
+再以 close 高于过去 5 分钟最高价、且高于上一分钟收盘确认，窗口 09:40-14:45。研究期
+共 133 次确认，信号到次日开盘毛均值 +0.554%。
+
+决策二：两套队列分开调度。NEW 队列每日最多 2 笔、单笔 20% 权益、总敞口不超过 55%、
+在途买单计入占用；OLD 队列以可卖量出现后立即释放为主，2.5% 硬止损与 3 日时间止损只在
+释放被阻塞时兜底。对照（同窗口、同成本、同风险上限）：release +3.24%/夏普 +0.98/
+回撤 -2.43%；hold_profit +2.60%/+0.60/-3.12%；hold_gap_profit -2.07%/-0.48/-3.86%。
+因此默认把旧仓当释放队列与当日应急流动性，而不是继续持有的 alpha 载体。
+
+
+参数（params.json）：ma_window=60, dip_threshold=0.008, dip_memory=20,
+break_lookback=5, entry_start=09:40, entry_end=14:45, max_adds_per_day=2,
+tranche_fraction=0.20, max_gross_exposure=0.55, cash_buffer=0.02,
+hard_stop_fraction=0.025, time_stop_days=3, lot_size=100。
+
+memory 兼容方式：schema=1，initialize 只 setdefault 补键、不清空已有 memory；现金、
+持仓、可卖量与未完成委托每根分钟由 ctx.portfolio 重建，策略自身只保存两套队列、旧仓
+参考成本与障碍计数。新增键：day, closes, highs, last_dip_idx, entry_ref, peak_close,
+tracked_qty, released_day, new_queue{adds_today,blocked,signals,risk},
+old_queue{blocked,released_qty,risk}, orders, intents, events, stats。全部为有限 JSON，
+列表长度有上限（closes/highs 300、events 24、orders/intents 20）。后续如需改 schema，
+在 initialize 里按版本迁移，不重建 memory。
+
+数据使用：仅 stk_mins(1min)，披露范围 [2398-01-04, 2398-08-10)，24 次查询、145 个
+交易日、34945 根分钟线；TIME_RANGE_EXCEEDED（请求起点早于披露起点）与
+INVALID_PAGINATION（limit=20000 超过分页上限）各 1 次，已改为只给 end_date 并
+limit=2000 向前分页。
+
+
+修订（同一轮内）：盘中启动的当日补数会把当前这一根分钟一起取回，_seed_today 现在
+剔除与 ctx.now 同一分钟的最后一根再入窗口，避免重复计入均线与突破比较；改后重新执行
+不带参数的 run_backtest，返回 execution_verified = true。memory 结构未变（schema=1）。
+

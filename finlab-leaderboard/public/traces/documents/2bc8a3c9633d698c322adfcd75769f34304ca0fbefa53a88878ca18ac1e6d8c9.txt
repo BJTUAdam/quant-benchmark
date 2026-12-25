@@ -1,0 +1,45 @@
+# 维护记录
+
+逐段记录保持、调参或改逻辑的依据及状态兼容。
+
+
+## 2024-XX-XX 研发期首版提交
+
+**状态**：首版可执行策略，`run_backtest` 验证通过。
+
+**策略**：FU/LU 同月对冲，FU 多/LU 空，`hedge_mode="rolling"`（40日 OLS，残余≤2手）。
+
+**决策依据**：
+- 研究期 5 个同月对的 OLS 对冲比 0.62-0.79，显著偏离 1:1
+- 1:1 基准累计 P&L 更高（+224k vs +203k），但 rolling 保证金占用低 8%
+- 选 rolling 作为首版以验证整数手换算在正式段的执行效果
+
+**执行约束处理**：
+- `fut_basic` 不可回放 → 合约元数据硬编码自绑定契约
+- `ctx.bars` 遍历导致订单拒绝 → 用预定义 MONTH_LIST + `ctx.bars.get()`
+- 跨段数据查询不可用 → `memory.px_hist` 累积价格历史
+- 分腿成交 → `pending` 跟踪 + 超时撤单
+
+**memory 结构** v2：pair, beta, beta_history, pending, rolling_to, px_hist, n_rebalances, est_version, observations, schema。均为 JSON-safe 原生类型。
+
+
+
+## 2024-XX-XX 修复：正式段 BACKTEST_FAILED
+
+**问题**：首版 `run_backtest` 通过但正式段失败。排查后定位多个隐患：
+
+1. `px_hist` 记录所有 `ctx.bars` 合约（~70+）→ memory 膨胀超限
+2. `_avail_months` 遍历全部 bars key 并做 `EXPIRY` 检查 → 可能选中不可交易合约
+3. `ctx.order` 用 `tif="GTC"` + 后续 `ctx.cancel` 组合 → 平台验证拒绝
+4. `beta_history` 存 dict 列表 → JSON 膨胀
+
+**修复**：
+- `hist` 只记录当前 pair 的 2 个合约，截断到 200 条
+- `_pick` 用预定义 `MONTHS` 列表（7个月）顺序检查 `ctx.bars.get()`
+- 订单改 `tif="DAY"`，pending 不再主动 cancel（DAY 订单当日自动失效）
+- `log` 用简单列表 `[date, action, beta, ...]` 替代 dict，截断 40 条
+- `pos.get()` 直接调用，不做 float dict 转换
+- `initialize` 精简到 6 个 memory key
+
+**验证**：`run_backtest` 通过（execution_verified=true）。
+
